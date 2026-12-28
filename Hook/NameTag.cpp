@@ -1,6 +1,7 @@
 #include "pch.h"
 #include "NameTag.h"
 #include "ResMan.h"
+#include "Resources/ClientVersion.h"
 
 #include <algorithm>
 #include <map>
@@ -25,28 +26,44 @@ namespace {
 	const size_t kMaxTagSize = 4 << 20;
 	const size_t kMaxCacheSize = 16 << 20;
 
-	// TMS113 HRESULT (__cdecl *)(const wchar_t *sName, const IID *, void **ppObject, IUnknown *pOuter), PcCreateObject of PCOM.dll
+	// HRESULT (__cdecl *)(const wchar_t *sName, const IID *, void **ppObject, IUnknown *pOuter), PcCreateObject of PCOM.dll, set in Hook()
 	typedef HRESULT(__cdecl* CreateObject_t)(const wchar_t* sName, const IID* iid, void** ppObject, IUnknown* pOuter);
-	CreateObject_t& gCreateObject = *reinterpret_cast<CreateObject_t*>(0x00BF5ED0);
+	static CreateObject_t gCreateObject = nullptr;
 
-	// TMS113 long __thiscall CLife::MakeNameTag(CLife *this, const char *sName, IWzGr2DLayerPtr pOverlay, IWzVector2DPtr pOrigin,
+	// long __thiscall CLife::MakeNameTag(CLife *this, const char *sName, IWzGr2DLayerPtr pOverlay, IWzVector2DPtr pOrigin,
 	//     long nType, long nID, long, long, long, long), the last four for the guild mark
-	const DWORD kMakeNameTag = 0x0062D04A;
 	static int(__thiscall* _CLife__MakeNameTag)(void* ecx, const char* sName, void* pOverlay, void* pOrigin, int nType, int nID,
 		int a6, int a7, int a8, int a9) = nullptr;
-	// TMS113 unsigned int __thiscall IWzCanvas::DrawTextA(IWzCanvas *this, int nLeft, int nTop, Ztl_bstr_t sText, IWzFont *pFont,
-	//     const Ztl_variant_t &vAlpha, const Ztl_variant_t &vTabOrg)
-	static auto _IWzCanvas__DrawText = reinterpret_cast<UINT(__thiscall*)(IWzCanvas* ecx, int nLeft, int nTop, const wchar_t** sText,
-		IWzFont* pFont, VARIANT* pAlpha, VARIANT* pTabOrg)>(0x00429545);
-	// TMS113 Ztl_variant_t *__thiscall IWzGr2DLayer::InsertCanvas(IWzGr2DLayer *this, Ztl_variant_t *result, IWzCanvas *pCanvas,
-	//     const Ztl_variant_t &vDelay, vAlpha0, vAlpha1, vZoom0, vZoom1)
-	static auto _IWzGr2DLayer__InsertCanvas = reinterpret_cast<VARIANT * (__thiscall*)(IWzGr2DLayer * ecx, VARIANT * pResult, IWzCanvas * pCanvas,
-		VARIANT * pDelay, VARIANT * pAlpha0, VARIANT * pAlpha1, VARIANT * pZoom0, VARIANT * pZoom1)>(0x0042893B);
+	// unsigned int __thiscall IWzCanvas::DrawTextA(IWzCanvas *this, int nLeft, int nTop, Ztl_bstr_t sText, IWzFont *pFont,
+	//     const Ztl_variant_t &vAlpha, const Ztl_variant_t &vTabOrg), set in Hook()
+	static UINT(__thiscall* _IWzCanvas__DrawText)(IWzCanvas* ecx, int nLeft, int nTop, const wchar_t** sText,
+		IWzFont* pFont, VARIANT* pAlpha, VARIANT* pTabOrg) = nullptr;
+	// Ztl_variant_t *__thiscall IWzGr2DLayer::InsertCanvas(IWzGr2DLayer *this, Ztl_variant_t *result, IWzCanvas *pCanvas,
+	//     const Ztl_variant_t &vDelay, vAlpha0, vAlpha1, vZoom0, vZoom1), set in Hook()
+	static VARIANT * (__thiscall* _IWzGr2DLayer__InsertCanvas)(IWzGr2DLayer * ecx, VARIANT * pResult, IWzCanvas * pCanvas,
+		VARIANT * pDelay, VARIANT * pAlpha0, VARIANT * pAlpha1, VARIANT * pZoom0, VARIANT * pZoom1) = nullptr;
 
-	// In CLife::MakeNameTag
-	const DWORD kRightEndCopy = 0x0062DA42; // call dword ptr [eax+80h], IWzCanvas::Copy of e
-	const DWORD kDrawTextCall = 0x0062DAD1;
-	const DWORD kInsertCanvasCall = 0x0062E471;
+	// In CLife::MakeNameTag. The copy/draw/insert calls are the first of their kind there in both versions.
+	struct NameTagAddresses {
+		DWORD dwCreateObject;
+		DWORD dwMakeNameTag;
+		DWORD dwDrawText;
+		DWORD dwInsertCanvas;
+		DWORD dwRightEndCopy; // call dword ptr [eax+80h], IWzCanvas::Copy of e
+		DWORD dwDrawTextCall;
+		DWORD dwInsertCanvasCall;
+		DWORD dwLayersLea; // mov ecx, [ebp-X]; lea ebx, [eax+ecx*4+7Ch], the layer array of CLife
+	};
+	const NameTagAddresses kNameTag113 = {
+		0x00BF5ED0, 0x0062D04A, 0x00429545, 0x0042893B, 0x0062DA42, 0x0062DAD1, 0x0062E471, 0x0062E23C,
+	};
+	const NameTagAddresses kNameTag121 = {
+		0x00DA9E10, 0x006ACF1A, 0x0042D418, 0x0042C80E, 0x006AD93A, 0x006AD9C9, 0x006AE4D7, 0x006AE2A2,
+	};
+	// An unknown version uses the TMS113 addresses and fails every check below
+	const NameTagAddresses& Addresses() {
+		return ClientVersion::Get() == ClientVersion::Id::V121 ? kNameTag121 : kNameTag113;
+	}
 
 	struct Ring {
 		bool bAnimated = false;
@@ -409,21 +426,34 @@ namespace {
 
 	// Nothing is changed unless all of the code is where it should be
 	bool CheckClient() {
-		const struct {
+		const NameTagAddresses& a = Addresses();
+		struct CodeCheck {
 			DWORD dwAddress;
 			size_t nSize;
 			BYTE code[10];
-		} codes[] = {
-			{ kMakeNameTag, 10, { 0xB8, 0xFD, 0x30, 0xAC, 0x00, 0xE8, 0xC8, 0xD7, 0x45, 0x00 } },
-			{ kRightEndCopy, 6, { 0xFF, 0x90, 0x80, 0x00, 0x00, 0x00 } },
-			// call IWzCanvas::DrawTextA and call IWzGr2DLayer::InsertCanvas
-			{ kDrawTextCall, 5, { 0xE8, 0x6F, 0xBA, 0xDF, 0xFF } },
-			{ kInsertCanvasCall, 5, { 0xE8, 0xC5, 0xA4, 0xDF, 0xFF } },
-			// mov ecx, [ebp-58h]; lea ebx, [eax+ecx*4+7Ch]
-			{ 0x0062E23C, 7, { 0x8B, 0x4D, 0xA8, 0x8D, 0x5C, 0x88, 0x7C } },
 		};
-		for (const auto& code : codes) {
-			if (memcmp((const void*)code.dwAddress, code.code, code.nSize) != 0) {
+		// call IWzCanvas::DrawTextA and call IWzGr2DLayer::InsertCanvas
+		const CodeCheck codes113[] = {
+			{ a.dwMakeNameTag, 10, { 0xB8, 0xFD, 0x30, 0xAC, 0x00, 0xE8, 0xC8, 0xD7, 0x45, 0x00 } },
+			{ a.dwRightEndCopy, 6, { 0xFF, 0x90, 0x80, 0x00, 0x00, 0x00 } },
+			{ a.dwDrawTextCall, 5, { 0xE8, 0x6F, 0xBA, 0xDF, 0xFF } },
+			{ a.dwInsertCanvasCall, 5, { 0xE8, 0xC5, 0xA4, 0xDF, 0xFF } },
+			// mov ecx, [ebp-58h]; lea ebx, [eax+ecx*4+7Ch]
+			{ a.dwLayersLea, 7, { 0x8B, 0x4D, 0xA8, 0x8D, 0x5C, 0x88, 0x7C } },
+		};
+		const CodeCheck codes121[] = {
+			{ a.dwMakeNameTag, 10, { 0xB8, 0x2D, 0xCF, 0xC4, 0x00, 0xE8, 0xD8, 0xFE, 0x55, 0x00 } },
+			{ a.dwRightEndCopy, 6, { 0xFF, 0x90, 0x80, 0x00, 0x00, 0x00 } },
+			{ a.dwDrawTextCall, 5, { 0xE8, 0x4A, 0xFA, 0xD7, 0xFF } },
+			{ a.dwInsertCanvasCall, 5, { 0xE8, 0x32, 0xE3, 0xD7, 0xFF } },
+			// mov ecx, [ebp-5Ch]; lea ebx, [eax+ecx*4+7Ch]
+			{ a.dwLayersLea, 7, { 0x8B, 0x4D, 0xA4, 0x8D, 0x5C, 0x88, 0x7C } },
+		};
+		const bool bIs121 = ClientVersion::Get() == ClientVersion::Id::V121;
+		const CodeCheck* codes = bIs121 ? codes121 : codes113;
+		const size_t nCodes = bIs121 ? _countof(codes121) : _countof(codes113);
+		for (size_t i = 0; i < nCodes; i++) {
+			if (memcmp((const void*)codes[i].dwAddress, codes[i].code, codes[i].nSize) != 0) {
 				return false;
 			}
 		}
@@ -433,15 +463,19 @@ namespace {
 
 namespace NameTag {
 	bool Hook() {
+		const NameTagAddresses& a = Addresses();
+		gCreateObject = *reinterpret_cast<CreateObject_t*>(a.dwCreateObject);
+		_IWzCanvas__DrawText = reinterpret_cast<decltype(_IWzCanvas__DrawText)>(a.dwDrawText);
+		_IWzGr2DLayer__InsertCanvas = reinterpret_cast<decltype(_IWzGr2DLayer__InsertCanvas)>(a.dwInsertCanvas);
 		if (!CheckClient()) {
 			DEBUG(L"Unable to match the name tag function of the client");
 			return false;
 		}
-		SADDR(&_CLife__MakeNameTag, kMakeNameTag);
+		SADDR(&_CLife__MakeNameTag, a.dwMakeNameTag);
 		// The function last: without it no ring is set and the two calls do what they did before
-		return WriteCall(kRightEndCopy, RightEndCopy_Hook, 6) &&
-			WriteCall(kDrawTextCall, DrawText_Hook, 5) &&
-			WriteCall(kInsertCanvasCall, InsertCanvas_Hook, 5) &&
+		return WriteCall(a.dwRightEndCopy, RightEndCopy_Hook, 6) &&
+			WriteCall(a.dwDrawTextCall, DrawText_Hook, 5) &&
+			WriteCall(a.dwInsertCanvasCall, InsertCanvas_Hook, 5) &&
 			SHOOK(true, &_CLife__MakeNameTag, CLife__MakeNameTag_Hook);
 	}
 }

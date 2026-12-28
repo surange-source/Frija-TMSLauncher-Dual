@@ -1,8 +1,10 @@
 #pragma once
 
-// Screen resolution chosen in the system option window, TMS113 only
+// Screen resolution chosen in the system option window
 namespace Resolution {
 	bool Hook();
+	// Whether Hook() succeeded; without it the combo box would do nothing
+	bool IsHooked();
 
 	int GetCount();
 	const char* GetName(int index);
@@ -16,10 +18,6 @@ namespace Resolution {
 	// The screen size divided by the scale. Scaled layers and windows have their position in it
 	int GetUiWidth();
 	int GetUiHeight();
-	// The client keeps tooltips and the IME window inside of the screen, or of the UI size
-	void SetUiLimits(bool bUi);
-	// Whether windows are as large as the status bar
-	bool IsWindowsScaled();
 	// The screen in the coordinates of a normal window
 	int GetWindowAreaWidth();
 	int GetWindowAreaHeight();

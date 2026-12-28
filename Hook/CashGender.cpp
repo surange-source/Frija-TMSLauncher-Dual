@@ -1,49 +1,67 @@
 #include "pch.h"
 #include "CashGender.h"
+#include "Resources/ClientVersion.h"
 
 #include <unordered_map>
 
 namespace {
 	const int kAnyGender = 2; // 0 is male, 1 is female
 
-	// TMS113 long __cdecl get_gender_from_id(long nItemID), only reads the digits of the id: 0104 0 xxx is male, 0104 1 xxx is female
-	const DWORD kGetGender = 0x0046180D;
-	static auto get_gender_from_id = reinterpret_cast<int(__cdecl*)(int nItemID)>(kGetGender);
-	// The two callers in the tooltips are left out, they still show the gender of the item
-	const DWORD kGetGenderCalls[] = {
-		0x0046139F, // is_correct_bodypart, putting on an equipment
-		0x0046156B, // get_bodypart_from_item, double click on an equipment and trying it on in the cash shop
-		0x004875CE, // CCashTradingRoomDlg::PutItem, the gender of the other character
-		0x0050220A, // CItemInfo::IsAbleToEquip, whether a worn equipment counts
+	// The client addresses differ per version; the code below is shared.
+	// get_gender_from_id only reads the digits of the id: 0104 0 xxx is male, 0104 1 xxx is female.
+	// The two callers in the tooltips are left out, they still show the gender of the item.
+	// The two callers in ChangePage are left out, they choose the gender icon of the item.
+	struct CashAddresses {
+		DWORD dwGetGender;
+		DWORD dwGetGenderCalls[4];
+		DWORD dwGetCommodityGender;
+		DWORD dwGetCommodityGenderCalls[2];
+		DWORD dwIsCashItem;
+		BYTE isCashCode[6];
+		DWORD dwIsCashItemName; // push "cash" in the string pool, 0 to skip
+		DWORD dwItemInfoInstance; // TSingleton<CItemInfo>::ms_pInstance
 	};
-
-	// TMS113 long __thiscall CCSWnd_List::GetCommodityGender(CCSWnd_List *this, ZRef<CS_COMMODITY> pComm), which releases pComm
-	const DWORD kGetCommodityGender = 0x004C8203;
-	static auto GetCommodityGender = reinterpret_cast<int(__thiscall*)(void* ecx, DWORD dwPadding, void* pCommodity)>(kGetCommodityGender);
-	// The two callers in ChangePage are left out, they choose the gender icon of the item
-	const DWORD kGetCommodityGenderCalls[] = {
-		0x004C7456, // CCSWnd_List::SetPlateNo, disables the buttons
-		0x004C80C6, // CCSWnd_List::WearCommodity, trying on a package
-	};
-
-	// TMS113 int __thiscall CItemInfo::IsCashItem(CItemInfo *this, long nItemID), reads info/cash
-	const DWORD kIsCashItem = 0x0060FFFB;
-	const BYTE kIsCashItemCode[] = { 0xB8, 0x50, 0x06, 0xAC, 0x00, 0xE8 };
-	const DWORD kIsCashItemName = 0x00610027; // push 66Eh, "cash" in the string pool
 	const BYTE kIsCashItemNameCode[] = { 0x68, 0x6E, 0x06, 0x00, 0x00 };
-	static auto IsCashItem = reinterpret_cast<int(__thiscall*)(void* ecx, int nItemID)>(kIsCashItem);
-	const DWORD kItemInfoInstance = 0x00BED240; // TSingleton<CItemInfo>::ms_pInstance
+	const CashAddresses kCash113 = {
+		0x0046180D,
+		{ 0x0046139F, 0x0046156B, 0x004875CE, 0x0050220A }, // is_correct_bodypart, get_bodypart_from_item, PutItem, IsAbleToEquip
+		0x004C8203,
+		{ 0x004C7456, 0x004C80C6 }, // SetPlateNo, WearCommodity
+		0x0060FFFB,
+		{ 0xB8, 0x50, 0x06, 0xAC, 0x00, 0xE8 },
+		0x00610027,
+		0x00BED240,
+	};
+	const CashAddresses kCash121 = {
+		0x004708D3,
+		{ 0x0047037A, 0x004705C8, 0x004A00A3, 0x0052CA42 },
+		0x004E8905,
+		{ 0x004E7A82, 0x004E87C8 },
+		0x00685C6D,
+		{ 0xB8, 0x94, 0x90, 0xC4, 0x00, 0xE8 },
+		0,
+		0x00D9FB54,
+	};
+	// An unknown version uses the TMS113 addresses and fails every check below
+	const CashAddresses& Addresses() {
+		return ClientVersion::Get() == ClientVersion::Id::V121 ? kCash121 : kCash113;
+	}
+
+	// Set in Hook()
+	static int(__cdecl* get_gender_from_id)(int nItemID) = nullptr;
+	static int(__thiscall* GetCommodityGender)(void* ecx, DWORD dwPadding, void* pCommodity) = nullptr;
+	static int(__thiscall* IsCashItem)(void* ecx, int nItemID) = nullptr;
 
 	const BYTE kCall = 0xE8;
 
-	// Switched by the server, see ServerOptions
+	// Switched by Hook.ini, see CashGender::Enable
 	static bool bAnyGender = false;
 	static std::unordered_map<int, bool> cashItems; // Item id -> info/cash, read once
 
 	bool IsCash(int nItemID) {
 		auto it = cashItems.find(nItemID);
 		if (it == cashItems.end()) {
-			void* pItemInfo = *(void**)kItemInfoInstance;
+			void* pItemInfo = *(void**)Addresses().dwItemInfoInstance;
 			if (pItemInfo == nullptr) {
 				return false;
 			}
@@ -91,15 +109,19 @@ namespace {
 
 namespace CashGender {
 	bool Hook() {
+		const CashAddresses& a = Addresses();
+		get_gender_from_id = reinterpret_cast<int(__cdecl*)(int)>(a.dwGetGender);
+		GetCommodityGender = reinterpret_cast<int(__thiscall*)(void*, DWORD, void*)>(a.dwGetCommodityGender);
+		IsCashItem = reinterpret_cast<int(__thiscall*)(void*, int)>(a.dwIsCashItem);
 		// Nothing is changed unless every place is where it should be
-		if (!IsCallTo(kGetGenderCalls, kGetGender) || !IsCallTo(kGetCommodityGenderCalls, kGetCommodityGender) ||
-			memcmp((const void*)kIsCashItem, kIsCashItemCode, sizeof(kIsCashItemCode)) != 0 ||
-			memcmp((const void*)kIsCashItemName, kIsCashItemNameCode, sizeof(kIsCashItemNameCode)) != 0) {
+		if (!IsCallTo(a.dwGetGenderCalls, a.dwGetGender) || !IsCallTo(a.dwGetCommodityGenderCalls, a.dwGetCommodityGender) ||
+			memcmp((const void*)a.dwIsCashItem, a.isCashCode, sizeof(a.isCashCode)) != 0 ||
+			(a.dwIsCashItemName != 0 && memcmp((const void*)a.dwIsCashItemName, kIsCashItemNameCode, sizeof(kIsCashItemNameCode)) != 0)) {
 			DEBUG(L"Unable to match the gender checks of the equipment");
 			return false;
 		}
-		return Redirect(kGetGenderCalls, (DWORD)get_gender_from_id_Hook) &&
-			Redirect(kGetCommodityGenderCalls, (DWORD)GetCommodityGender_Hook);
+		return Redirect(a.dwGetGenderCalls, (DWORD)get_gender_from_id_Hook) &&
+			Redirect(a.dwGetCommodityGenderCalls, (DWORD)GetCommodityGender_Hook);
 	}
 
 	void Enable(bool bEnable) {

@@ -1,6 +1,7 @@
 #pragma once
 
-// Damage skins of Effect/DamageSkin.img, TMS113 only. Every character can have another one
+// Damage skins of Effect/DamageSkin.img, TMS113 and TMS121. Every character can have another one
+// TODO: disabled - Hook() is not injected in Hook.cpp, so ShowNumber/ShowMiss always return false and the client draws its own numbers
 namespace DamageSkin {
 	// defaultID is the skin of the player for servers that don't send one, 0 is the look of the client
 	bool Hook(const int defaultID);

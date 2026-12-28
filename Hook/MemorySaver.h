@@ -1,6 +1,6 @@
 #pragma once
 
-// Keeps the client from running out of addresses, TMS113 only
+// Keeps the client from running out of addresses, TMS113 and TMS121
 namespace MemorySaver {
 	// Read Character2.wz and the following ones from the disk instead of mapping the whole files into memory.
 	// Before the client opens its WZ files

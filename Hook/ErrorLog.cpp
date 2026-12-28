@@ -1,5 +1,6 @@
 ﻿#include "pch.h"
 #include "ErrorLog.h"
+#include "Resources/ClientVersion.h"
 #include <cstdarg>
 #include <cstdio>
 
@@ -12,24 +13,68 @@ namespace {
 
 	const DWORD kCppException = 0xE06D7363;
 	const DWORD kCodeBegin = 0x00401000;
-	const DWORD kCodeEnd = 0x00B15000;
-	const DWORD kWinMain = 0x00A0DB4D;
-	const DWORD kWinMainEnd = 0x00A0E533;
+
+	// The client addresses that differ per version; the code below is shared. The handler
+	// values are the immediates of the SEH prologues checked by IsFunction()
+	struct ErrorAddresses {
+		DWORD dwCodeEnd;
+		DWORD dwWinMain;
+		DWORD dwWinMainEnd;
+		DWORD dwShowError;
+		DWORD dwShowErrorHandler;
+		DWORD dwShowLinkError;
+		DWORD dwShowLinkErrorHandler;
+		DWORD dwGetObject;
+		DWORD dwGetObjectHandler;
+		DWORD dwGetItem;
+		DWORD dwGetItemHandler;
+		DWORD dwProlog; // The beginning of every function with an exception handler
+		DWORD dwOnConnect;
+		DWORD dwOnConnectHandler;
+		DWORD dwOnError;
+		DWORD dwOnErrorHandler;
+		DWORD dwOnClose;
+		DWORD dwOnCloseHandler;
+		DWORD dwSendPacket;
+		DWORD dwSendPacketHandler;
+	};
+	const ErrorAddresses kError113 = {
+		0x00B15000, 0x00A0DB4D, 0x00A0E533,
+		0x006BF5B8, 0x00ACDF80, 0x006BFCF4, 0x00ACE014,
+		0x00404A75, 0x00A9ED20, 0x0040481D, 0x00A9EC9C,
+		0x00A8A81C,
+		0x0049BE7E, 0x00AAAC65, 0x0049D123, 0x00AAAD4C, 0x0049D1BF, 0x00AAAD70, 0x0049D24F, 0x00AAAD84,
+	};
+	const ErrorAddresses kError121 = {
+		0x00CAB000, 0x00B7FA4E, 0x00B80BA7,
+		0x00751EDB, 0x00C58984, 0x00752617, 0x00C58A18,
+		0x00403AE9, 0x00C22434, 0x00403830, 0x00C2240C,
+		0x00C0CDFC,
+		0x004B691E, 0x00C2FFD3, 0x004B7C95, 0x00C300BC, 0x004B7D31, 0x00C300E0, 0x004B7DC1, 0x00C300F4,
+	};
+	// An unknown version uses the TMS113 addresses and fails every check below
+	const ErrorAddresses& Addresses() {
+		return ClientVersion::Get() == ClientVersion::Id::V121 ? kError121 : kError113;
+	}
 
 	// CTerminateException: WinMain leaves without a message for this code
 	const DWORD kSilentTermination = 0x2200000A;
 
-	// All error messages of WinMain, each with its own window. The arguments are ZXString<char>, the callee frees them
-	const DWORD kShowError = 0x006BF5B8;
-	const DWORD kShowLinkError = 0x006BFCF4;
-	static auto ShowError = reinterpret_cast<void(__thiscall*)(void* ecx, const char* sText, const char* sText2, const char* sText3)>(kShowError);
-	static auto ShowLinkError = reinterpret_cast<void(__thiscall*)(void* ecx, const char* sText, const char* sLink)>(kShowLinkError);
+	// TMS121 ZAllocEx<ZAllocAnonSelector>::Free reading the block header
+	// ([ebx-4]). The NameSpace/Canvas detach cleanup frees a recyclable
+	// buffer node a second time during exit; whether that faults depends on
+	// whether the page was already returned. The process is ending either
+	// way, so this one fault is not written to the log (see error-log.md).
+	const DWORD kAllocFreeV121 = 0x00403254;
 
-	// The path is a Ztl_bstr_t, whose only member points to the text pointer. The callee frees it
-	const DWORD kGetObject = 0x00404A75;
-	const DWORD kGetItem = 0x0040481D;
-	static auto IWzResMan__GetObject = reinterpret_cast<VARIANT*(__thiscall*)(void* ecx, VARIANT* pResult, const wchar_t** psPath, VARIANT* pParam, VARIANT* pAux)>(kGetObject);
-	static auto IWzProperty__GetItem = reinterpret_cast<VARIANT*(__thiscall*)(void* ecx, VARIANT* pResult, const wchar_t** psPath)>(kGetItem);
+	// All error messages of WinMain, each with its own window. The arguments are ZXString<char>, the callee frees them.
+	// Set in Hook()
+	static void(__thiscall* ShowError)(void* ecx, const char* sText, const char* sText2, const char* sText3) = nullptr;
+	static void(__thiscall* ShowLinkError)(void* ecx, const char* sText, const char* sLink) = nullptr;
+
+	// The path is a Ztl_bstr_t, whose only member points to the text pointer. The callee frees it. Set in HookResources()
+	static VARIANT*(__thiscall* IWzResMan__GetObject)(void* ecx, VARIANT* pResult, const wchar_t** psPath, VARIANT* pParam, VARIANT* pAux) = nullptr;
+	static VARIANT*(__thiscall* IWzProperty__GetItem)(void* ecx, VARIANT* pResult, const wchar_t** psPath) = nullptr;
 
 	enum ReadState { kReading, kFound, kEmpty };
 	struct ResourceRead {
@@ -43,14 +88,10 @@ namespace {
 	static int nPacket = -1;
 
 	// CClientSocket. OnError and OnClose throw the same code, so the reason is lost behind them
-	const DWORD kOnConnect = 0x0049BE7E;
-	const DWORD kOnError = 0x0049D123;
-	const DWORD kOnClose = 0x0049D1BF;
-	const DWORD kSendPacket = 0x0049D24F;
-	static auto CClientSocket__OnConnect = reinterpret_cast<int(__thiscall*)(void* ecx, int bSuccess)>(kOnConnect);
-	static auto CClientSocket__OnError = reinterpret_cast<void(__thiscall*)(void* ecx, int nError)>(kOnError);
-	static auto CClientSocket__OnClose = reinterpret_cast<void(__thiscall*)(void* ecx)>(kOnClose);
-	static auto CClientSocket__SendPacket = reinterpret_cast<void(__thiscall*)(void* ecx, const BYTE* pPacket)>(kSendPacket);
+	static auto CClientSocket__OnConnect = reinterpret_cast<int(__thiscall*)(void* ecx, int bSuccess)>(nullptr);
+	static auto CClientSocket__OnError = reinterpret_cast<void(__thiscall*)(void* ecx, int nError)>(nullptr);
+	static auto CClientSocket__OnClose = reinterpret_cast<void(__thiscall*)(void* ecx)>(nullptr);
+	static auto CClientSocket__SendPacket = reinterpret_cast<void(__thiscall*)(void* ecx, const BYTE* pPacket)>(nullptr);
 
 	enum ConnectionState { kConnecting, kConnected, kFailed, kLost };
 	struct Connection {
@@ -216,7 +257,7 @@ namespace {
 		for (int i = 0; i < record.nStack && nFound < 40; i++) {
 			const DWORD dwAddress = record.stack[i];
 			wchar_t sLocation[MAX_PATH];
-			if (dwAddress >= kCodeBegin + 6 && dwAddress < kCodeEnd) {
+			if (dwAddress >= kCodeBegin + 6 && dwAddress < Addresses().dwCodeEnd) {
 				if (!IsAfterCall(dwAddress)) {
 					continue;
 				}
@@ -227,7 +268,7 @@ namespace {
 			}
 			Add(nFound == 0 ? L"%s" : nFound % 8 == 0 ? L"\r\n  ← %s" : L" ← %s", sLocation);
 			nFound++;
-			if (dwAddress >= kWinMain && dwAddress < kWinMainEnd) {
+			if (dwAddress >= Addresses().dwWinMain && dwAddress < Addresses().dwWinMainEnd) {
 				break; // Everything behind it is left over
 			}
 		}
@@ -550,8 +591,10 @@ namespace {
 
 	void WriteCrash(const EXCEPTION_POINTERS* pException) {
 		EnterCriticalSection(&lock);
-		if (++nEntries <= kMaxEntries) {
-			const EXCEPTION_RECORD* pRecord = pException->ExceptionRecord;
+		const EXCEPTION_RECORD* pRecord = pException->ExceptionRecord;
+		const bool bExitDoubleFree = ClientVersion::Get() == ClientVersion::Id::V121 &&
+			(DWORD)pRecord->ExceptionAddress == kAllocFreeV121;
+		if (!bExitDoubleFree && ++nEntries <= kMaxEntries) {
 			const bool bFault = pRecord->ExceptionCode == EXCEPTION_ACCESS_VIOLATION &&
 				dwFaultAddress == (DWORD)pRecord->ExceptionAddress && dwFaultThreadId == GetCurrentThreadId();
 			const CONTEXT* pContext = bFault ? &faultContext : pException->ContextRecord;
@@ -563,7 +606,7 @@ namespace {
 			else {
 				const DWORD dwAddress = (DWORD)pRecord->ExceptionAddress;
 				wchar_t sLocation[MAX_PATH] = L"";
-				if (dwAddress < kCodeBegin || dwAddress >= kCodeEnd) {
+				if (dwAddress < kCodeBegin || dwAddress >= Addresses().dwCodeEnd) {
 					GetLocation(dwAddress, sLocation);
 				}
 				Add(L"位置：%08X %s\r\n", dwAddress, sLocation);
@@ -719,9 +762,8 @@ namespace {
 
 	// mov eax, dwHandler; call; the beginning of every function with an exception handler
 	bool IsFunction(DWORD dwAddress, DWORD dwHandler) {
-		const DWORD kProlog = 0x00A8A81C;
 		const BYTE* p = (const BYTE*)dwAddress;
-		return p[0] == 0xB8 && *(const DWORD*)(p + 1) == dwHandler && p[5] == 0xE8 && dwAddress + 10 + *(const DWORD*)(p + 6) == kProlog;
+		return p[0] == 0xB8 && *(const DWORD*)(p + 1) == dwHandler && p[5] == 0xE8 && dwAddress + 10 + *(const DWORD*)(p + 6) == Addresses().dwProlog;
 	}
 #pragma endregion
 }
@@ -736,10 +778,13 @@ namespace ErrorLog {
 	}
 
 	bool Hook() {
-		if (!IsFunction(kShowError, 0x00ACDF80) || !IsFunction(kShowLinkError, 0x00ACE014)) {
+		const ErrorAddresses& a = Addresses();
+		if (!IsFunction(a.dwShowError, a.dwShowErrorHandler) || !IsFunction(a.dwShowLinkError, a.dwShowLinkErrorHandler)) {
 			DEBUG(L"Unable to match the error messages of the client");
 			return false;
 		}
+		ShowError = reinterpret_cast<void(__thiscall*)(void* ecx, const char* sText, const char* sText2, const char* sText3)>(a.dwShowError);
+		ShowLinkError = reinterpret_cast<void(__thiscall*)(void* ecx, const char* sText, const char* sLink)>(a.dwShowLinkError);
 		InitializeCriticalSection(&lock);
 		dwMainThreadId = GetCurrentThreadId();
 		KeepDisplay();
@@ -752,25 +797,34 @@ namespace ErrorLog {
 	}
 
 	bool HookResources() {
-		if (!IsFunction(kGetObject, 0x00A9ED20) || !IsFunction(kGetItem, 0x00A9EC9C)) {
+		const ErrorAddresses& a = Addresses();
+		if (!IsFunction(a.dwGetObject, a.dwGetObjectHandler) || !IsFunction(a.dwGetItem, a.dwGetItemHandler)) {
 			DEBUG(L"Unable to match the resource functions of the client");
 			return false;
 		}
+		IWzResMan__GetObject = reinterpret_cast<VARIANT*(__thiscall*)(void* ecx, VARIANT* pResult, const wchar_t** psPath, VARIANT* pParam, VARIANT* pAux)>(a.dwGetObject);
+		IWzProperty__GetItem = reinterpret_cast<VARIANT*(__thiscall*)(void* ecx, VARIANT* pResult, const wchar_t** psPath)>(a.dwGetItem);
 		return SHOOK(true, &IWzResMan__GetObject, IWzResMan__GetObject_Hook) && SHOOK(true, &IWzProperty__GetItem, IWzProperty__GetItem_Hook);
 	}
 
 	bool HookConnection() {
-		if (!IsFunction(kOnConnect, 0x00AAAC65) || !IsFunction(kOnError, 0x00AAAD4C) || !IsFunction(kOnClose, 0x00AAAD70) || !IsFunction(kSendPacket, 0x00AAAD84)) {
+		const ErrorAddresses& a = Addresses();
+		if (!IsFunction(a.dwOnConnect, a.dwOnConnectHandler) || !IsFunction(a.dwOnError, a.dwOnErrorHandler) ||
+			!IsFunction(a.dwOnClose, a.dwOnCloseHandler) || !IsFunction(a.dwSendPacket, a.dwSendPacketHandler)) {
 			DEBUG(L"Unable to match the connection of the client");
 			return false;
 		}
+		CClientSocket__OnConnect = reinterpret_cast<int(__thiscall*)(void* ecx, int bSuccess)>(a.dwOnConnect);
+		CClientSocket__OnError = reinterpret_cast<void(__thiscall*)(void* ecx, int nError)>(a.dwOnError);
+		CClientSocket__OnClose = reinterpret_cast<void(__thiscall*)(void* ecx)>(a.dwOnClose);
+		CClientSocket__SendPacket = reinterpret_cast<void(__thiscall*)(void* ecx, const BYTE* pPacket)>(a.dwSendPacket);
 		return SHOOK(true, &CClientSocket__OnConnect, CClientSocket__OnConnect_Hook) && SHOOK(true, &CClientSocket__OnError, CClientSocket__OnError_Hook) &&
 			SHOOK(true, &CClientSocket__OnClose, CClientSocket__OnClose_Hook) && SHOOK(true, &CClientSocket__SendPacket, CClientSocket__SendPacket_Hook);
 	}
 
 	void OnConnecting(const char* sAddress, unsigned short uPort) {
-		if (GetCurrentThreadId() != dwMainThreadId) {
-			return; // Of a Windows library
+		if (dwMainThreadId == 0 || GetCurrentThreadId() != dwMainThreadId) {
+			return; // Of a Windows library, or Hook() hasn't run yet
 		}
 		Connection& connection = connections[nConnections++ % kMaxConnections];
 		connection = {};

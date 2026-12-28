@@ -1,11 +1,13 @@
 #include "pch.h"
 #include "ItemMaker.h"
+#include "Resources/ClientVersion.h"
 #include <algorithm>
 #include <map>
 #include <vector>
 
 namespace {
-	void*& gItemMakerInfo = *reinterpret_cast<void**>(0x00BF60D0);
+	// TSingleton<CItemMakerInfo>::ms_pInstance, set in Hook()
+	static void** gItemMakerInfoInstance = nullptr;
 
 	// CItemMakerInfo
 	const size_t kInfoOffset = 0x00; // ZMap<long, ZRef<ITEM_MAKE_INFO>>, by item
@@ -52,44 +54,56 @@ namespace {
 		ITEM_MAKE_INFO* p;
 	};
 
-	const DWORD kListVTable = 0x00B15D60;
+	// The client addresses differ per version; the templates below are the same.
+	// The Quest/Material elements are two longs (QUEST_CONDITION / RECIPE_INFO in TMS121), the reward three.
+	struct MakerAddresses {
+		DWORD dwItemMakerInfo;
+		DWORD dwListVTable;
+		DWORD dwLoad;
+		DWORD dwRegister;
+		DWORD dwFindInfo;
+		DWORD dwInsertInfo;
+		DWORD dwFindList;
+		DWORD dwInsertList;
+		DWORD dwRemoveInfos;
+		DWORD dwRemoveLists;
+		DWORD dwAllocInfo;
+		DWORD dwReleaseInfo;
+		DWORD dwAddItem;
+		DWORD dwAddQuest;
+		DWORD dwAddMaterial;
+		DWORD dwAddReward;
+	};
+	const MakerAddresses kMaker113 = {
+		0x00BF60D0, 0x00B15D60, 0x00621E86, 0x00622E42, 0x006241E1, 0x00624235, 0x00624370, 0x006243D0,
+		0x0062431F, 0x006244D9, 0x00624092, 0x006240F8, 0x0054B14F, 0x00624127, 0x00624165, 0x006241A3,
+	};
+	const MakerAddresses kMaker121 = {
+		0x00DAA198, 0x00CAAE38, 0x006A0B64, 0x006A1B20, 0x006A2EBF, 0x006A2F13, 0x006A304E, 0x006A30AE,
+		0x006A2FFD, 0x006A31B7, 0x006A2D70, 0x006A2DD6, 0x0058FCAA, 0x006A2E05, 0x006A2E43, 0x006A2E81,
+	};
+	// An unknown version uses the TMS113 addresses and fails every check below
+	const MakerAddresses& Addresses() {
+		return ClientVersion::Get() == ClientVersion::Id::V121 ? kMaker121 : kMaker113;
+	}
 
-	// TMS113 int __thiscall CItemMakerInfo::Load_ItemMakeInfo(CItemMakerInfo *this)
-	const DWORD kLoad = 0x00621E86;
-	static auto CItemMakerInfo__Load_ItemMakeInfo = reinterpret_cast<int(__thiscall*)(void* ecx)>(kLoad);
-	const DWORD kRegister = 0x00622E42;
-	// TMS113 int __thiscall ZMap<long,ZRef<ITEM_MAKE_INFO>>::GetAt(const long *pKey, ZRef<ITEM_MAKE_INFO> *pValue), pValue may be null
-	const DWORD kFindInfo = 0x006241E1;
-	static auto FindInfo = reinterpret_cast<int(__thiscall*)(void* ecx, const DWORD* pKey, INFOREF* pValue)>(kFindInfo);
-	// TMS113 void __thiscall ZMap<long,ZRef<ITEM_MAKE_INFO>>::Insert(const long *pKey, const ZRef<ITEM_MAKE_INFO> *pValue), adds a reference
-	const DWORD kInsertInfo = 0x00624235;
-	static auto InsertInfo = reinterpret_cast<void(__thiscall*)(void* ecx, const DWORD* pKey, const INFOREF* pValue)>(kInsertInfo);
-	// TMS113 ZList<long> *__thiscall ZMap<long,ZList<long>>::GetAt(const long *pKey, ZList<long> *pValue), pValue may be null
-	const DWORD kFindList = 0x00624370;
-	static auto FindList = reinterpret_cast<ZLIST*(__thiscall*)(void* ecx, const DWORD* pKey, ZLIST* pValue)>(kFindList);
-	// TMS113 void __thiscall ZMap<long,ZList<long>>::Insert(const long *pKey, const ZList<long> *pValue), copies the list
-	const DWORD kInsertList = 0x006243D0;
-	static auto InsertList = reinterpret_cast<void(__thiscall*)(void* ecx, const DWORD* pKey, const ZLIST* pValue)>(kInsertList);
-	// TMS113 void __thiscall ZMap::RemoveAll(ZMap *this)
-	const DWORD kRemoveInfos = 0x0062431F;
-	static auto RemoveInfos = reinterpret_cast<void(__thiscall*)(void* ecx)>(kRemoveInfos);
-	const DWORD kRemoveLists = 0x006244D9;
-	static auto RemoveLists = reinterpret_cast<void(__thiscall*)(void* ecx)>(kRemoveLists);
-	// TMS113 void __thiscall ZRef<ITEM_MAKE_INFO>::Alloc(ZRef<ITEM_MAKE_INFO> *this) and ReleaseRaw
-	const DWORD kAllocInfo = 0x00624092;
-	static auto AllocInfo = reinterpret_cast<void(__thiscall*)(INFOREF* ecx)>(kAllocInfo);
-	const DWORD kReleaseInfo = 0x006240F8;
-	static auto ReleaseInfo = reinterpret_cast<void(__thiscall*)(INFOREF* ecx, int nUnused)>(kReleaseInfo);
-	// TMS113 T *__thiscall ZList<T>::AddTail(ZList<T> *this), returns the new element
+	// All set in Hook()
+	static int(__thiscall* CItemMakerInfo__Load_ItemMakeInfo)(void* ecx) = nullptr;
+	// ZMap::GetAt(const long *pKey, ... *pValue), pValue may be null
+	static int(__thiscall* FindInfo)(void* ecx, const DWORD* pKey, INFOREF* pValue) = nullptr;
+	static void(__thiscall* InsertInfo)(void* ecx, const DWORD* pKey, const INFOREF* pValue) = nullptr;
+	static ZLIST* (__thiscall* FindList)(void* ecx, const DWORD* pKey, ZLIST* pValue) = nullptr;
+	static void(__thiscall* InsertList)(void* ecx, const DWORD* pKey, const ZLIST* pValue) = nullptr;
+	static void(__thiscall* RemoveInfos)(void* ecx) = nullptr;
+	static void(__thiscall* RemoveLists)(void* ecx) = nullptr;
+	static void(__thiscall* AllocInfo)(INFOREF* ecx) = nullptr;
+	static void(__thiscall* ReleaseInfo)(INFOREF* ecx, int nUnused) = nullptr;
+	// T *__thiscall ZList<T>::AddTail(ZList<T> *this), returns the new element
 	typedef DWORD*(__thiscall* AddTail_t)(ZLIST* ecx);
-	const DWORD kAddItem = 0x0054B14F; // long
-	static auto AddItem = reinterpret_cast<AddTail_t>(kAddItem);
-	const DWORD kAddQuest = 0x00624127; // Quest, state
-	static auto AddQuest = reinterpret_cast<AddTail_t>(kAddQuest);
-	const DWORD kAddMaterial = 0x00624165; // Item, count
-	static auto AddMaterial = reinterpret_cast<AddTail_t>(kAddMaterial);
-	const DWORD kAddReward = 0x006241A3; // Item, count, weight
-	static auto AddReward = reinterpret_cast<AddTail_t>(kAddReward);
+	static AddTail_t AddItem = nullptr;
+	static AddTail_t AddQuest = nullptr;
+	static AddTail_t AddMaterial = nullptr;
+	static AddTail_t AddReward = nullptr;
 
 	struct PAIR {
 		DWORD dwId;
@@ -199,7 +213,7 @@ namespace {
 		void* pLists = (BYTE*)pInfo + kListOffset;
 		ZLIST* pList = FindList(pLists, &dwJob, nullptr);
 		if (pList == nullptr) {
-			const ZLIST empty = { kListVTable };
+			const ZLIST empty = { Addresses().dwListVTable };
 			InsertList(pLists, &dwJob, &empty);
 			pList = FindList(pLists, &dwJob, nullptr);
 		}
@@ -273,7 +287,7 @@ namespace {
 	// Build the recipes again from ItemMake.img with the changes of the server.
 	// The window makes its list when it is opened, so an open one shows the old list until then
 	void Apply() {
-		void* pInfo = gItemMakerInfo;
+		void* pInfo = *gItemMakerInfoInstance;
 		RemoveInfos((BYTE*)pInfo + kInfoOffset);
 		RemoveLists((BYTE*)pInfo + kListOffset);
 		RemoveLists((BYTE*)pInfo + kHiddenListOffset);
@@ -295,33 +309,53 @@ namespace {
 
 	// Nothing is changed unless every function is where it should be
 	bool CheckClient() {
-		const struct {
+		const MakerAddresses& a = Addresses();
+		struct FunctionCheck {
 			DWORD dwAddress;
 			BYTE code[10];
-		} functions[] = {
-			{ kLoad, { 0xB8, 0xBF, 0x22, 0xAC, 0x00, 0xE8, 0x8C, 0x89, 0x46, 0x00 } },
-			{ kRegister, { 0xB8, 0x75, 0x26, 0xAC, 0x00, 0xE8, 0xD0, 0x79, 0x46, 0x00 } },
-			{ kFindInfo, { 0x56, 0x8B, 0xF1, 0x83, 0x7E, 0x04, 0x00, 0x57, 0x74, 0x2D } },
-			{ kInsertInfo, { 0x55, 0x8B, 0xEC, 0x53, 0x56, 0x8B, 0xF1, 0x83, 0x7E, 0x04 } },
-			{ kFindList, { 0x56, 0x8B, 0xF1, 0x83, 0x7E, 0x04, 0x00, 0x57, 0x74, 0x2D } },
-			{ kInsertList, { 0x55, 0x8B, 0xEC, 0x53, 0x56, 0x8B, 0xF1, 0x83, 0x7E, 0x04 } },
-			{ kRemoveInfos, { 0x56, 0x57, 0x8B, 0xF9, 0x8B, 0x77, 0x04, 0x85, 0xF6, 0x74 } },
-			{ kRemoveLists, { 0x56, 0x57, 0x8B, 0xF9, 0x8B, 0x77, 0x04, 0x85, 0xF6, 0x74 } },
-			{ kAllocInfo, { 0x56, 0x8B, 0xF1, 0x83, 0x7E, 0x04, 0x00, 0x74, 0x0B, 0x6A } },
-			{ kReleaseInfo, { 0x56, 0x8B, 0x71, 0x04, 0x8D, 0x46, 0xF0, 0xF7, 0xDE, 0x1B } },
-			{ kAddItem, { 0x56, 0x8B, 0xF1, 0x6A, 0x00, 0xFF, 0x76, 0x10, 0xE8, 0x27 } },
-			{ kAddQuest, { 0x56, 0x8B, 0xF1, 0x6A, 0x00, 0xFF, 0x76, 0x10, 0xE8, 0xA0 } },
-			{ kAddMaterial, { 0x56, 0x8B, 0xF1, 0x6A, 0x00, 0xFF, 0x76, 0x10, 0xE8, 0xA1 } },
-			{ kAddReward, { 0x56, 0x8B, 0xF1, 0x6A, 0x00, 0xFF, 0x76, 0x10, 0xE8, 0xA2 } },
 		};
-		for (const auto& function : functions) {
-			if (memcmp((const void*)function.dwAddress, function.code, sizeof(function.code)) != 0) {
+		const FunctionCheck functions113[] = {
+			{ a.dwLoad, { 0xB8, 0xBF, 0x22, 0xAC, 0x00, 0xE8, 0x8C, 0x89, 0x46, 0x00 } },
+			{ a.dwRegister, { 0xB8, 0x75, 0x26, 0xAC, 0x00, 0xE8, 0xD0, 0x79, 0x46, 0x00 } },
+			{ a.dwFindInfo, { 0x56, 0x8B, 0xF1, 0x83, 0x7E, 0x04, 0x00, 0x57, 0x74, 0x2D } },
+			{ a.dwInsertInfo, { 0x55, 0x8B, 0xEC, 0x53, 0x56, 0x8B, 0xF1, 0x83, 0x7E, 0x04 } },
+			{ a.dwFindList, { 0x56, 0x8B, 0xF1, 0x83, 0x7E, 0x04, 0x00, 0x57, 0x74, 0x2D } },
+			{ a.dwInsertList, { 0x55, 0x8B, 0xEC, 0x53, 0x56, 0x8B, 0xF1, 0x83, 0x7E, 0x04 } },
+			{ a.dwRemoveInfos, { 0x56, 0x57, 0x8B, 0xF9, 0x8B, 0x77, 0x04, 0x85, 0xF6, 0x74 } },
+			{ a.dwRemoveLists, { 0x56, 0x57, 0x8B, 0xF9, 0x8B, 0x77, 0x04, 0x85, 0xF6, 0x74 } },
+			{ a.dwAllocInfo, { 0x56, 0x8B, 0xF1, 0x83, 0x7E, 0x04, 0x00, 0x74, 0x0B, 0x6A } },
+			{ a.dwReleaseInfo, { 0x56, 0x8B, 0x71, 0x04, 0x8D, 0x46, 0xF0, 0xF7, 0xDE, 0x1B } },
+			{ a.dwAddItem, { 0x56, 0x8B, 0xF1, 0x6A, 0x00, 0xFF, 0x76, 0x10, 0xE8, 0x27 } },
+			{ a.dwAddQuest, { 0x56, 0x8B, 0xF1, 0x6A, 0x00, 0xFF, 0x76, 0x10, 0xE8, 0xA0 } },
+			{ a.dwAddMaterial, { 0x56, 0x8B, 0xF1, 0x6A, 0x00, 0xFF, 0x76, 0x10, 0xE8, 0xA1 } },
+			{ a.dwAddReward, { 0x56, 0x8B, 0xF1, 0x6A, 0x00, 0xFF, 0x76, 0x10, 0xE8, 0xA2 } },
+		};
+		const FunctionCheck functions121[] = {
+			{ a.dwLoad, { 0xB8, 0xBF, 0xC0, 0xC4, 0x00, 0xE8, 0x8E, 0xC2, 0x56, 0x00 } },
+			{ a.dwRegister, { 0xB8, 0x75, 0xC4, 0xC4, 0x00, 0xE8, 0xD2, 0xB2, 0x56, 0x00 } },
+			{ a.dwFindInfo, { 0x56, 0x8B, 0xF1, 0x83, 0x7E, 0x04, 0x00, 0x57, 0x74, 0x2D } },
+			{ a.dwInsertInfo, { 0x55, 0x8B, 0xEC, 0x53, 0x56, 0x8B, 0xF1, 0x83, 0x7E, 0x04 } },
+			{ a.dwFindList, { 0x56, 0x8B, 0xF1, 0x83, 0x7E, 0x04, 0x00, 0x57, 0x74, 0x2D } },
+			{ a.dwInsertList, { 0x55, 0x8B, 0xEC, 0x53, 0x56, 0x8B, 0xF1, 0x83, 0x7E, 0x04 } },
+			{ a.dwRemoveInfos, { 0x56, 0x57, 0x8B, 0xF9, 0x8B, 0x77, 0x04, 0x85, 0xF6, 0x74 } },
+			{ a.dwRemoveLists, { 0x56, 0x57, 0x8B, 0xF9, 0x8B, 0x77, 0x04, 0x85, 0xF6, 0x74 } },
+			{ a.dwAllocInfo, { 0x56, 0x8B, 0xF1, 0x83, 0x7E, 0x04, 0x00, 0x74, 0x0B, 0x6A } },
+			{ a.dwReleaseInfo, { 0x56, 0x8B, 0x71, 0x04, 0x8D, 0x46, 0xF0, 0xF7, 0xDE, 0x1B } },
+			{ a.dwAddItem, { 0x56, 0x8B, 0xF1, 0x6A, 0x00, 0xFF, 0x76, 0x10, 0xE8, 0x7F } },
+			{ a.dwAddQuest, { 0x56, 0x8B, 0xF1, 0x6A, 0x00, 0xFF, 0x76, 0x10, 0xE8, 0x14 } },
+			{ a.dwAddMaterial, { 0x56, 0x8B, 0xF1, 0x6A, 0x00, 0xFF, 0x76, 0x10, 0xE8, 0x15 } },
+			{ a.dwAddReward, { 0x56, 0x8B, 0xF1, 0x6A, 0x00, 0xFF, 0x76, 0x10, 0xE8, 0x16 } },
+		};
+		const bool bIs121 = ClientVersion::Get() == ClientVersion::Id::V121;
+		const FunctionCheck* functions = bIs121 ? functions121 : functions113;
+		const size_t nFunctions = bIs121 ? _countof(functions121) : _countof(functions113);
+		for (size_t i = 0; i < nFunctions; i++) {
+			if (memcmp((const void*)functions[i].dwAddress, functions[i].code, sizeof(functions[i].code)) != 0) {
 				return false;
 			}
 		}
 		return true;
 	}
-
 	static bool bHooked = false;
 }
 
@@ -335,7 +369,7 @@ namespace ItemMaker {
 			pending.clear();
 			dwPendingRows = 0;
 		}
-		if (!bHooked || gItemMakerInfo == nullptr || dwTotal > kMaxRows || dwBefore != dwPendingRows) {
+		if (!bHooked || *gItemMakerInfoInstance == nullptr || dwTotal > kMaxRows || dwBefore != dwPendingRows) {
 			return;
 		}
 		pending.insert(pending.end(), pData + kSize, pData + size);
@@ -354,11 +388,26 @@ namespace ItemMaker {
 	}
 
 	bool Hook() {
+		const MakerAddresses& a = Addresses();
+		gItemMakerInfoInstance = reinterpret_cast<void**>(a.dwItemMakerInfo);
+		CItemMakerInfo__Load_ItemMakeInfo = reinterpret_cast<decltype(CItemMakerInfo__Load_ItemMakeInfo)>(a.dwLoad);
+		FindInfo = reinterpret_cast<decltype(FindInfo)>(a.dwFindInfo);
+		InsertInfo = reinterpret_cast<decltype(InsertInfo)>(a.dwInsertInfo);
+		FindList = reinterpret_cast<decltype(FindList)>(a.dwFindList);
+		InsertList = reinterpret_cast<decltype(InsertList)>(a.dwInsertList);
+		RemoveInfos = reinterpret_cast<decltype(RemoveInfos)>(a.dwRemoveInfos);
+		RemoveLists = reinterpret_cast<decltype(RemoveLists)>(a.dwRemoveLists);
+		AllocInfo = reinterpret_cast<decltype(AllocInfo)>(a.dwAllocInfo);
+		ReleaseInfo = reinterpret_cast<decltype(ReleaseInfo)>(a.dwReleaseInfo);
+		AddItem = reinterpret_cast<AddTail_t>(a.dwAddItem);
+		AddQuest = reinterpret_cast<AddTail_t>(a.dwAddQuest);
+		AddMaterial = reinterpret_cast<AddTail_t>(a.dwAddMaterial);
+		AddReward = reinterpret_cast<AddTail_t>(a.dwAddReward);
 		if (!CheckClient()) {
 			DEBUG(L"Unable to match the recipes of the client");
 			return false;
 		}
-		SADDR(&_CItemMakerInfo__RegisterTargetItem, kRegister);
+		SADDR(&_CItemMakerInfo__RegisterTargetItem, a.dwRegister);
 		bHooked = SHOOK(true, &_CItemMakerInfo__RegisterTargetItem, CItemMakerInfo__RegisterTargetItem_Hook);
 		return bHooked;
 	}

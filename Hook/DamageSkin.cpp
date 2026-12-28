@@ -2,6 +2,8 @@
 #include "DamageSkin.h"
 #include "ResMan.h"
 
+#include "Resources/ClientVersion.h"
+
 #include <algorithm>
 #include <map>
 #include <memory>
@@ -11,19 +13,59 @@
 namespace {
 	const wchar_t* const kImagePath = L"Effect/DamageSkin.img";
 
-	// TMS113 HRESULT (__cdecl *)(const wchar_t *sName, const IID *, void **ppObject, IUnknown *pOuter), PcCreateObject of PCOM.dll
+	// HRESULT (__cdecl *)(const wchar_t *sName, const IID *, void **ppObject, IUnknown *pOuter), PcCreateObject of PCOM.dll
 	typedef HRESULT(__cdecl* CreateObject_t)(const wchar_t* sName, const IID* iid, void** ppObject, IUnknown* pOuter);
-	CreateObject_t& gCreateObject = *reinterpret_cast<CreateObject_t*>(0x00BF5ED0);
-
-	// The methods of the client's IWzGr2D have other positions than in com/gr2d.h, the ones of the layer are the same
-	void*& gGr2D = *reinterpret_cast<void**>(0x00BF66FC);
-	const size_t kCreateLayerIndex = 0x60 / sizeof(void*);
 	typedef HRESULT(__stdcall* CreateLayer_t)(void* pThis, int x, int y, UINT width, UINT height, int z, VARIANT vCanvas, VARIANT vFilter, IWzGr2DLayer** ppLayer);
+	typedef void(__thiscall* RegisterLayer113_t)(void* ecx, IWzGr2DLayer* pLayer);
+	typedef void(__thiscall* RegisterLayer121_t)(void* ecx, IWzGr2DLayer* pLayer, int nDuration);
 
-	// TMS113 void __thiscall CAnimationDisplayer::RegisterOneTimeAnimation(void *this, IWzGr2DLayerPtr pLayer)
+	struct DamageSkinAddresses {
+		DWORD dwCreateObject;
+		DWORD dwGr2D;
+		size_t nCreateLayerIndex; // The methods of the client's IWzGr2D have other positions than in com/gr2d.h
+		DWORD dwRegisterLayer;
+		const BYTE* pRegisterLayerCode;
+		size_t nRegisterLayerCode;
+	};
+	const BYTE kRegisterLayerCode113[] = { 0xB8, 0x94, 0x30, 0xAA, 0x00, 0xE8, 0x3F, 0x42, 0x65, 0x00, 0x56, 0x83, 0x65, 0xFC, 0x00, 0x83, 0xC1, 0x30 };
+	const BYTE kRegisterLayerCode121[] = { 0xB8, 0xDC, 0x6C, 0xC2, 0x00, 0xE8, 0xCB, 0x0A, 0x7D, 0x00, 0x83, 0xEC, 0x24, 0x53, 0x56, 0x57, 0x83, 0x65, 0xFC, 0x00, 0x83, 0xC1, 0x30 };
+	const DamageSkinAddresses kAddresses113 = {
+		0x00BF5ED0, 0x00BF66FC, 0x60 / sizeof(void*), 0x004365D3,
+		kRegisterLayerCode113, _countof(kRegisterLayerCode113),
+	};
+	const DamageSkinAddresses kAddresses121 = {
+		0x00DA9E10, 0x00DAAA78, 0x64 / sizeof(void*), 0x0043C327,
+		kRegisterLayerCode121, _countof(kRegisterLayerCode121),
+	};
+	// An unknown version uses the TMS113 addresses and fails every check
+	const DamageSkinAddresses& Addresses() {
+		return ClientVersion::Get() == ClientVersion::Id::V121 ? kAddresses121 : kAddresses113;
+	}
+	bool IsV121() {
+		return ClientVersion::Get() == ClientVersion::Id::V121;
+	}
+
+	CreateObject_t& CreateObject() {
+		return *reinterpret_cast<CreateObject_t*>(Addresses().dwCreateObject);
+	}
+
+	void*& Gr2D() {
+		return *reinterpret_cast<void**>(Addresses().dwGr2D);
+	}
+
 	// Removes the layer after its animation, and takes over the reference
-	const DWORD kRegisterLayer = 0x004365D3;
-	static auto RegisterLayer = reinterpret_cast<void(__thiscall*)(void* ecx, IWzGr2DLayer* pLayer)>(kRegisterLayer);
+	static RegisterLayer113_t RegisterLayer113 = nullptr;
+	static RegisterLayer121_t RegisterLayer121 = nullptr;
+
+	void RegisterLayer(void* pDisplayer, IWzGr2DLayer* pLayer) {
+		if (IsV121()) {
+			// TMS121 takes the duration as a third argument; 0 uses the animation already inserted in the layer
+			RegisterLayer121(pDisplayer, pLayer, 0);
+		}
+		else {
+			RegisterLayer113(pDisplayer, pLayer);
+		}
+	}
 
 	// The same values as in CAnimationDisplayer::Effect_HP
 	const int kLayerZ = 0xC00614A4;
@@ -142,9 +184,10 @@ namespace {
 		}
 		glyph.nWidth = glyph.nOriginX + nRight;
 		glyph.nHeight = glyph.nOriginY + nBottom;
+		CreateObject_t createObject = CreateObject();
 		for (size_t i = 0; i < frames.size(); i++) {
 			IWzCanvasPtr pCanvas;
-			if (gCreateObject == nullptr || FAILED(gCreateObject(L"Canvas", &__uuidof(IWzCanvas), (void**)&pCanvas, nullptr)) ||
+			if (createObject == nullptr || FAILED(createObject(L"Canvas", &__uuidof(IWzCanvas), (void**)&pCanvas, nullptr)) ||
 				FAILED(pCanvas->raw_Create(glyph.nWidth, glyph.nHeight, Missing(), _variant_t((long)CP_A8R8G8B8))) ||
 				FAILED(pCanvas->raw_Copy(glyph.nOriginX - frames[i].nOriginX, glyph.nOriginY - frames[i].nOriginY, glyph.frames[i], _variant_t(255L)))) {
 				return false;
@@ -391,11 +434,12 @@ namespace {
 
 	IWzGr2DLayerPtr CreateLayer(const Item& item) {
 		IWzGr2DLayerPtr pLayer;
-		const CreateLayer_t create = (*reinterpret_cast<CreateLayer_t**>(gGr2D))[kCreateLayerIndex];
+		void* pGr2D = Gr2D();
+		const CreateLayer_t create = (*reinterpret_cast<CreateLayer_t**>(pGr2D))[Addresses().nCreateLayerIndex];
 		const int x = item.x - item.pGlyph->nOriginX;
 		const int y = item.y - item.pGlyph->nOriginY;
 		int nNow = 0;
-		if (FAILED(create(gGr2D, 0, 0, 0, 0, 0, _variant_t(0L), Missing(), &pLayer)) || pLayer == nullptr ||
+		if (FAILED(create(pGr2D, 0, 0, 0, 0, 0, _variant_t(0L), Missing(), &pLayer)) || pLayer == nullptr ||
 			FAILED(pLayer->put_z(kLayerZ)) || FAILED(pLayer->put_color(0xFFFFFFFF)) || !InsertFrames(pLayer, *item.pGlyph) ||
 			FAILED(pLayer->raw_RelMove(x, y, Missing(), Missing())) || FAILED(pLayer->get_currentTime(&nNow)) ||
 			FAILED(pLayer->raw_RelMove(x, y - kRise, _variant_t((long)(nNow + kShowTime + kFadeTime)), Missing())) ||
@@ -407,7 +451,7 @@ namespace {
 
 	// All or nothing. A later layer covers the earlier ones
 	bool Show(void* pDisplayer, const std::vector<Item>& items) {
-		if (gGr2D == nullptr) {
+		if (Gr2D() == nullptr) {
 			return false;
 		}
 		std::vector<IWzGr2DLayerPtr> layers;
@@ -470,10 +514,16 @@ namespace {
 
 namespace DamageSkin {
 	bool Hook(const int defaultID) {
-		const BYTE registerLayer[] = { 0xB8, 0x94, 0x30, 0xAA, 0x00, 0xE8, 0x3F, 0x42, 0x65, 0x00, 0x56, 0x83, 0x65, 0xFC, 0x00, 0x83, 0xC1, 0x30 };
-		if (memcmp((const void*)kRegisterLayer, registerLayer, sizeof(registerLayer)) != 0) {
+		const DamageSkinAddresses& a = Addresses();
+		if (memcmp((const void*)a.dwRegisterLayer, a.pRegisterLayerCode, a.nRegisterLayerCode) != 0) {
 			DEBUG(L"Unable to match the animation displayer of the client");
 			return false;
+		}
+		if (IsV121()) {
+			RegisterLayer121 = reinterpret_cast<RegisterLayer121_t>(a.dwRegisterLayer);
+		}
+		else {
+			RegisterLayer113 = reinterpret_cast<RegisterLayer113_t>(a.dwRegisterLayer);
 		}
 		nDefaultSkin = defaultID;
 		bHooked = true;
@@ -489,6 +539,12 @@ namespace DamageSkin {
 
 	bool ShowNumber(void* pDisplayer, DWORD dwCharacterId, bool bPlayer, int x, int y, __int64 nDamage, bool bCritical) {
 		const Skin* pSkin = GetSkinOf(dwCharacterId, bPlayer);
+		static int nDebug = 0;
+		if (nDebug < 20) {
+			DEBUG(L"DamageSkin::ShowNumber id=" + std::to_wstring(dwCharacterId) + L" player=" + std::to_wstring(bPlayer) + L" damage=" + std::to_wstring(nDamage) +
+				L" skin=" + std::to_wstring(pSkin != nullptr) + L" hooked=" + std::to_wstring(bHooked) + L" default=" + std::to_wstring(nDefaultSkin) + L" owners=" + std::to_wstring(owners.size()) + L" loaded=" + std::to_wstring(nLoaded));
+			nDebug++;
+		}
 		return pSkin != nullptr && nDamage > 0 && Show(pDisplayer, Arrange(*pSkin, nDamage, bCritical, x, y));
 	}
 

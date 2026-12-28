@@ -42,28 +42,28 @@
     <ClInclude Include="MaxHp.h">
       <Filter>Header Files</Filter>
     </ClInclude>
-    <ClInclude Include="MaxLevel.h">
-      <Filter>Header Files</Filter>
-    </ClInclude>
-    <ClInclude Include="NpcDialog.h">
-      <Filter>Header Files</Filter>
-    </ClInclude>
     <ClInclude Include="StatWindow.h">
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="HighAddress.h">
       <Filter>Header Files</Filter>
     </ClInclude>
-    <ClInclude Include="LongValue.h">
-      <Filter>Header Files</Filter>
-    </ClInclude>
     <ClInclude Include="MemorySaver.h">
       <Filter>Header Files</Filter>
     </ClInclude>
-    <ClInclude Include="ItemMaker.h">
+    <ClInclude Include="ErrorLog.h">
       <Filter>Header Files</Filter>
     </ClInclude>
-    <ClInclude Include="EquipSkill.h">
+    <ClInclude Include="PointAllocation.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="AutoSkill.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="SkillCast.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="SpiritClawNoConsume.h">
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="NewSkill.h">
@@ -72,16 +72,46 @@
     <ClInclude Include="NewAction.h">
       <Filter>Header Files</Filter>
     </ClInclude>
-    <ClInclude Include="SkillCast.h">
+    <ClInclude Include="BuffTime.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="ItemMaker.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="EquipSkill.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="NameTag.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="MaxLevel.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="LongValue.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="ChatBalloon.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="SameSexMarriage.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="NpcDialog.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="ItemPath.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="Chair.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="CashGender.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="Preference.h">
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="SkillFormula.h">
-      <Filter>Header Files</Filter>
-    </ClInclude>
-    <ClInclude Include="ErrorLog.h">
-      <Filter>Header Files</Filter>
-    </ClInclude>
-    <ClInclude Include="PointAllocation.h">
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="QuickSlot.h">
@@ -96,34 +126,10 @@
     <ClInclude Include="DoubleJump.h">
       <Filter>Header Files</Filter>
     </ClInclude>
-    <ClInclude Include="Chair.h">
-      <Filter>Header Files</Filter>
-    </ClInclude>
-    <ClInclude Include="ChatBalloon.h">
-      <Filter>Header Files</Filter>
-    </ClInclude>
-    <ClInclude Include="NameTag.h">
-      <Filter>Header Files</Filter>
-    </ClInclude>
-    <ClInclude Include="ItemPath.h">
-      <Filter>Header Files</Filter>
-    </ClInclude>
     <ClInclude Include="MeleeSwing.h">
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="ActionLock.h">
-      <Filter>Header Files</Filter>
-    </ClInclude>
-    <ClInclude Include="AutoSkill.h">
-      <Filter>Header Files</Filter>
-    </ClInclude>
-    <ClInclude Include="BuffTime.h">
-      <Filter>Header Files</Filter>
-    </ClInclude>
-    <ClInclude Include="CashGender.h">
-      <Filter>Header Files</Filter>
-    </ClInclude>
-    <ClInclude Include="SameSexMarriage.h">
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="SkillEffect.h">
@@ -132,13 +138,7 @@
     <ClInclude Include="SysOpt.h">
       <Filter>Header Files</Filter>
     </ClInclude>
-    <ClInclude Include="UiScale.h">
-      <Filter>Header Files</Filter>
-    </ClInclude>
     <ClInclude Include="Resources\ResolutionTable.h">
-      <Filter>Resource Files</Filter>
-    </ClInclude>
-    <ClInclude Include="Resources\AOBList.h">
       <Filter>Resource Files</Filter>
     </ClInclude>
     <ClInclude Include="Resources\Config.h">
@@ -189,12 +189,6 @@
     <ClInclude Include="ScreenShake.h">
       <Filter>Header Files</Filter>
     </ClInclude>
-    <ClInclude Include="Preference.h">
-      <Filter>Header Files</Filter>
-    </ClInclude>
-    <ClInclude Include="ServerOptions.h">
-      <Filter>Header Files</Filter>
-    </ClInclude>
     <ClInclude Include="resource.h">
       <Filter>Header Files</Filter>
     </ClInclude>
@@ -230,28 +224,28 @@
     <ClCompile Include="MaxHp.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
-    <ClCompile Include="MaxLevel.cpp">
-      <Filter>Source Files</Filter>
-    </ClCompile>
-    <ClCompile Include="NpcDialog.cpp">
-      <Filter>Source Files</Filter>
-    </ClCompile>
     <ClCompile Include="StatWindow.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
     <ClCompile Include="HighAddress.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
-    <ClCompile Include="LongValue.cpp">
-      <Filter>Source Files</Filter>
-    </ClCompile>
     <ClCompile Include="MemorySaver.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
-    <ClCompile Include="ItemMaker.cpp">
+    <ClCompile Include="ErrorLog.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
-    <ClCompile Include="EquipSkill.cpp">
+    <ClCompile Include="PointAllocation.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="AutoSkill.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="SkillCast.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="SpiritClawNoConsume.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
     <ClCompile Include="NewSkill.cpp">
@@ -260,16 +254,46 @@
     <ClCompile Include="NewAction.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
-    <ClCompile Include="SkillCast.cpp">
+    <ClCompile Include="BuffTime.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="ItemMaker.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="EquipSkill.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="NameTag.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="MaxLevel.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="LongValue.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="ChatBalloon.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="SameSexMarriage.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="NpcDialog.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="ItemPath.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="Chair.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="CashGender.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="Preference.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
     <ClCompile Include="SkillFormula.cpp">
-      <Filter>Source Files</Filter>
-    </ClCompile>
-    <ClCompile Include="ErrorLog.cpp">
-      <Filter>Source Files</Filter>
-    </ClCompile>
-    <ClCompile Include="PointAllocation.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
     <ClCompile Include="QuickSlot.cpp">
@@ -284,43 +308,16 @@
     <ClCompile Include="DoubleJump.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
-    <ClCompile Include="Chair.cpp">
-      <Filter>Source Files</Filter>
-    </ClCompile>
-    <ClCompile Include="ChatBalloon.cpp">
-      <Filter>Source Files</Filter>
-    </ClCompile>
-    <ClCompile Include="NameTag.cpp">
-      <Filter>Source Files</Filter>
-    </ClCompile>
-    <ClCompile Include="ItemPath.cpp">
-      <Filter>Source Files</Filter>
-    </ClCompile>
     <ClCompile Include="MeleeSwing.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
     <ClCompile Include="ActionLock.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
-    <ClCompile Include="AutoSkill.cpp">
-      <Filter>Source Files</Filter>
-    </ClCompile>
-    <ClCompile Include="BuffTime.cpp">
-      <Filter>Source Files</Filter>
-    </ClCompile>
-    <ClCompile Include="CashGender.cpp">
-      <Filter>Source Files</Filter>
-    </ClCompile>
-    <ClCompile Include="SameSexMarriage.cpp">
-      <Filter>Source Files</Filter>
-    </ClCompile>
     <ClCompile Include="SkillEffect.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
     <ClCompile Include="SysOpt.cpp">
-      <Filter>Source Files</Filter>
-    </ClCompile>
-    <ClCompile Include="UiScale.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
     <ClCompile Include="Config.cpp">
@@ -345,12 +342,6 @@
       <Filter>Source Files</Filter>
     </ClCompile>
     <ClCompile Include="ScreenShake.cpp">
-      <Filter>Source Files</Filter>
-    </ClCompile>
-    <ClCompile Include="Preference.cpp">
-      <Filter>Source Files</Filter>
-    </ClCompile>
-    <ClCompile Include="ServerOptions.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
     <ClCompile Include="pch.cpp">

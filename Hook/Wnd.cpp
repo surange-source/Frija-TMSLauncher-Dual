@@ -2,19 +2,36 @@
 #include "Wnd.h"
 #include "resource.h"
 
-#include "Resources/AOBList.h"
+#include "Resources/ClientVersion.h"
+
+namespace {
+	// mov [ebp+...], 10h / push 3: the window style immediate the client starts with
+	const DWORD kWindowMode113 = 0x00A13F19;
+	const DWORD kWindowMode121 = 0x00B87C30;
+	const BYTE kWindowModeCode[] = { 0xC7, 0x45, 0xDC, 0x10, 0x00, 0x00, 0x00, 0x6A };
+
+	bool WriteByteAt(DWORD dwAddress, BYTE value) {
+		DWORD dwProtect;
+		if (!VirtualProtect((void*)dwAddress, 1, PAGE_EXECUTE_READWRITE, &dwProtect)) {
+			return false;
+		}
+		*(BYTE*)dwAddress = value;
+		VirtualProtect((void*)dwAddress, 1, dwProtect, &dwProtect);
+		FlushInstructionCache(GetCurrentProcess(), (void*)dwAddress, 1);
+		return true;
+	}
+}
 
 namespace Wnd {
 
-	bool FixWindowMode(Rosemary& r) {
+	bool FixWindowMode() {
 		// Window mode is needed to run old client with recent displays
 		// or change display settings 59.9 fps to 60.1 fps, 60.1 fps may allow to use full screen mode
-		ULONG_PTR uAddress = r.Scan(AOB_Scan_Window_Mode);
-		if (uAddress == 0) {
+		const DWORD dwAddress = ClientVersion::Get() == ClientVersion::Id::V121 ? kWindowMode121 : kWindowMode113;
+		if (memcmp((const void*)dwAddress, kWindowModeCode, sizeof(kWindowModeCode)) != 0) {
 			return false;
 		}
-		ULONG_PTR Window_Mode = uAddress + 0x03;
-		return r.WriteByte(Window_Mode, 0x00);
+		return WriteByteAt(dwAddress + 0x03, 0x00);
 	}
 
 	void FixMinimizeButton(DWORD& dwStyle) {

@@ -1,5 +1,6 @@
 #include "pch.h"
 #include "NewSkill.h"
+#include "Resources/ClientVersion.h"
 #include "ResMan.h"
 #include "SkillCast.h"
 #include "SkillFormula.h"
@@ -10,10 +11,45 @@
 #include <iterator>
 
 namespace {
-	void*& gSkillInfo = *reinterpret_cast<void**>(0x00BED244);
+	// TSingleton<CSkillInfo>::ms_pInstance, set in Hook()
+	static void** gSkillInfo = nullptr;
 
-	const size_t kLevelsOffset = 0x58; // SKILLENTRY: the IWzProperty "level", one child for every level. The client counts them
-	const size_t kTabRootsOffset = 0x3E0; // CUISkill: ZArray<long>, the skill root of every tab
+	// The client addresses and offsets differ per version; the code below is shared.
+	// SKILLENTRY: the IWzProperty "level", one child for every level, at +0x58 / +0x68. The client counts them.
+	// CUISkill: ZArray<long>, the skill root of every tab.
+	struct NewSkillAddresses {
+		size_t nLevelsOffset;
+		size_t nTabRootsOffset;
+		DWORD dwSkillInfo;
+		DWORD dwLoadSkillRoot;
+		DWORD dwLoadSkill;
+		DWORD dwLoadLevelData; // 0 on TMS121, see the note at SKILLLEVELDATA__LoadLevelData_Hook
+		DWORD dwGetSkillRootFromJob;
+		DWORD dwSetSkillRootList;
+		DWORD dwGetSkillRootVisible;
+		DWORD dwGetSkillRoot;
+		DWORD dwGetJobName;
+		DWORD dwInsertLong;
+		DWORD dwFormat;
+		DWORD dwConstructBstr;
+		DWORD dwAssignBstr;
+		DWORD dwDestructBstr;
+		DWORD dwTabImageCall;
+		DWORD dwEnabledTabs;
+		DWORD dwEnabledTabsValue; // The initial value of the enabled-tabs limit
+	};
+	const NewSkillAddresses kNewSkill113 = {
+		0x58, 0x3E0, 0x00BED244, 0x00766D12, 0x0076720C, 0x007690DB, 0x004B3F4C, 0x008C44B4, 0x00766C7F,
+		0x00766BE9, 0x004B2DE7, 0x0047552A, 0x004469F4, 0x00403382, 0x00402EBD, 0x00402FA4, 0x008C4733, 0x00BE5FA8, 5,
+	};
+	const NewSkillAddresses kNewSkill121 = {
+		0x68, 0x9B4, 0x00D9FB58, 0x008231C1, 0x008236BB, 0, 0x004D2F2D, 0x009E82D9, 0x0082312E,
+		0x00823098, 0x004D16ED, 0x0048B7A2, 0x00450072, 0x004033D8, 0x00442CB2, 0x004033EA, 0x009E8779, 0x00D985E8, 7,
+	};
+	// An unknown version uses the TMS113 addresses and fails every check below
+	const NewSkillAddresses& Addresses() {
+		return ClientVersion::Get() == ClientVersion::Id::V121 ? kNewSkill121 : kNewSkill113;
+	}
 
 	const int kMaxLevel = 200;
 	const int kMaxTabImage = 4; // UI/UIWindow.img/Skill/Tab has 0 to 4
@@ -30,61 +66,44 @@ namespace {
 		LONG nRefCount;
 	};
 
-	// TMS113 int __thiscall CSkillInfo::LoadSkillRoot(CSkillInfo *this, int nSkillRoot, IWzPropertyPtr pRoot, IWzPropertyPtr pStrings)
-	const DWORD kLoadSkillRoot = 0x00766D12;
+	// All set in Hook()
 	static int(__thiscall* _CSkillInfo__LoadSkillRoot)(void* ecx, int nRoot, IWzProperty* pRoot, IWzProperty* pStrings) = nullptr;
-	// TMS113 ZRef<SKILLENTRY> *__thiscall CSkillInfo::LoadSkill(CSkillInfo *this, ZRef<SKILLENTRY> *result, int nSkillID, IWzPropertyPtr pSkill, IWzPropertyPtr pStrings)
-	const DWORD kLoadSkill = 0x0076720C;
-	static SKILLREF*(__thiscall* _CSkillInfo__LoadSkill)(void* ecx, SKILLREF* pResult, int nSkillID, IWzProperty* pSkill, IWzProperty* pStrings) = nullptr;
-	// TMS113 int __thiscall SKILLLEVELDATA::LoadLevelData(SKILLLEVELDATA *this, int nSkillID, IWzPropertyPtr pLevel, int nLevel, IWzPropertyPtr pStrings)
-	const DWORD kLoadLevelData = 0x007690DB;
+	static SKILLREF* (__thiscall* _CSkillInfo__LoadSkill)(void* ecx, SKILLREF* pResult, int nSkillID, IWzProperty* pSkill, IWzProperty* pStrings) = nullptr;
 	static int(__thiscall* _SKILLLEVELDATA__LoadLevelData)(BstrData** ecx, int nSkillID, IWzProperty* pLevel, int nLevel, IWzProperty* pStrings) = nullptr;
-	// TMS113 void __cdecl get_skill_root_from_job(int nJob, ZArray<long> *aRoot)
-	const DWORD kGetSkillRootFromJob = 0x004B3F4C;
 	static void(__cdecl* _get_skill_root_from_job)(int nJob, void* aRoot) = nullptr;
-	// TMS113 void __thiscall CUISkill::SetSkillRootList(CUISkill *this)
-	const DWORD kSetSkillRootList = 0x008C44B4;
 	static void(__thiscall* _CUISkill__SetSkillRootList)(void* ecx) = nullptr;
-	// TMS113 void __thiscall CSkillInfo::GetSkillRootVisible(CSkillInfo *this, int nSkillRoot, const CharacterData *c, SKILLROOT *result)
-	const DWORD kGetSkillRootVisible = 0x00766C7F;
 	static void(__thiscall* _CSkillInfo__GetSkillRootVisible)(void* ecx, int nRoot, void* pCharacter, void* pResult) = nullptr;
-
-	// TMS113 SKILLROOT *__thiscall CSkillInfo::GetSkillRoot(CSkillInfo *this, int nSkillRoot)
-	const DWORD kGetSkillRoot = 0x00766BE9;
-	static auto CSkillInfo__GetSkillRoot = reinterpret_cast<void*(__thiscall*)(void* ecx, int nRoot)>(kGetSkillRoot);
-	// TMS113 const char *__cdecl get_job_name(int nJob)
-	const DWORD kGetJobName = 0x004B2DE7;
-	static auto GetJobName = reinterpret_cast<const char*(__cdecl*)(int nJob)>(kGetJobName);
-	// TMS113 long *__thiscall ZArray<long>::InsertBefore(ZArray<long> *this, int nIndex), -1 is the end
-	const DWORD kInsertLong = 0x0047552A;
-	static auto InsertLong = reinterpret_cast<int*(__thiscall*)(void* ecx, int nIndex)>(kInsertLong);
-	// TMS113 ZXString<char> *__cdecl ZXString<char>::Format(ZXString<char> *this, const char *sFormat, ...)
-	const DWORD kFormat = 0x004469F4;
-	static auto Format = reinterpret_cast<void*(__cdecl*)(void* pString, const char* sFormat, ...)>(kFormat);
-
-	// TMS113 Ztl_bstr_t: from a text, assignment and destructor
-	const DWORD kConstructBstr = 0x00403382;
-	static auto ConstructBstr = reinterpret_cast<BstrData**(__thiscall*)(BstrData** ecx, const wchar_t* sText)>(kConstructBstr);
-	const DWORD kAssignBstr = 0x00402EBD;
-	static auto AssignBstr = reinterpret_cast<BstrData**(__thiscall*)(BstrData** ecx, BstrData* const* pOther)>(kAssignBstr);
-	const DWORD kDestructBstr = 0x00402FA4;
-	static auto DestructBstr = reinterpret_cast<void(__thiscall*)(BstrData** ecx)>(kDestructBstr);
+	static void* (__thiscall* CSkillInfo__GetSkillRoot)(void* ecx, int nRoot) = nullptr;
+	static const char* (__cdecl* GetJobName)(int nJob) = nullptr;
+	static int* (__thiscall* InsertLong)(void* ecx, int nIndex) = nullptr;
+	static void* (__cdecl* Format)(void* pString, const char* sFormat, ...) = nullptr;
+	static BstrData** (__thiscall* ConstructBstr)(BstrData** ecx, const wchar_t* sText) = nullptr;
+	static BstrData** (__thiscall* AssignBstr)(BstrData** ecx, BstrData* const* pOther) = nullptr;
+	static void(__thiscall* DestructBstr)(BstrData** ecx) = nullptr;
 
 	// In LoadSkillRoot: a skill that isn't of this root or that can't be read ends the client. Both jumps go to the next skill instead
-	const struct {
+	struct SkipJump {
 		DWORD dwAddress;
 		BYTE code[2];
 		DWORD dwOld;
 		DWORD dwNew;
-	} kSkipJumps[] = {
+	};
+	const SkipJump kSkipJumps113[] = {
 		{ 0x00766FE0, { 0x0F, 0x85 }, 0x0076712E, 0x007670FE },
 		{ 0x0076709B, { 0x0F, 0x84 }, 0x00767143, 0x007670D8 },
 	};
-
-	// In CUISkill::CreateTabs: the call that makes the name of the image from the index of the tab,
-	// and the number of tabs that can be opened. Nothing else uses it
-	const DWORD kTabImageCall = 0x008C4733;
-	const DWORD kEnabledTabs = 0x00BE5FA8;
+	const SkipJump kSkipJumps121[] = {
+		{ 0x0082348F, { 0x0F, 0x85 }, 0x008235DD, 0x008235AD },
+		{ 0x0082354A, { 0x0F, 0x84 }, 0x008235F2, 0x00823587 },
+	};
+	const SkipJump* SkipJumps(size_t& nJumps) {
+		if (ClientVersion::Get() == ClientVersion::Id::V121) {
+			nJumps = _countof(kSkipJumps121);
+			return kSkipJumps121;
+		}
+		nJumps = _countof(kSkipJumps113);
+		return kSkipJumps113;
+	}
 
 	static int nTabJob = 0; // The job of the last list of roots
 	static std::vector<int> tabImages; // For the tabs of a job that the client doesn't know
@@ -289,7 +308,7 @@ namespace {
 			return pResult;
 		}
 		if (pCommon != nullptr && pResult->pEntry != nullptr) {
-			IWzProperty*& pLevels = *reinterpret_cast<IWzProperty**>(pResult->pEntry + kLevelsOffset);
+			IWzProperty*& pLevels = *reinterpret_cast<IWzProperty**>(pResult->pEntry + Addresses().nLevelsOffset);
 			if (pLevels == nullptr) {
 				pLevels = new SkillLevels(pCommon, GetMaxLevel(pCommon)); // The skill releases it
 			}
@@ -297,7 +316,10 @@ namespace {
 		return pResult;
 	}
 
-	// The client loads a level when it is needed for the first time, and keeps it
+	// The client loads a level when it is needed for the first time, and keeps it.
+	// On TMS121 there is no per-level load function to hook (CSkillInfo::LoadLevelData loads the whole array with
+	// the loop inlined), so the description of a common-formula skill keeps the client's own text there; the
+	// calculated values still come from SkillLevel::get_item above.
 	int __fastcall SKILLLEVELDATA__LoadLevelData_Hook(BstrData** ecx, void* edx, int nSkillID, IWzProperty* pLevel, int nLevel, IWzProperty* pStrings) {
 		const IWzPropertyPtr pKeep(pLevel); // The function releases it
 		const int nResult = _SKILLLEVELDATA__LoadLevelData(ecx, nSkillID, pLevel, nLevel, pStrings);
@@ -313,7 +335,7 @@ namespace {
 	}
 
 	bool HasRoot(int nRoot) {
-		return gSkillInfo != nullptr && CSkillInfo__GetSkillRoot(gSkillInfo, nRoot) != nullptr;
+		return gSkillInfo != nullptr && CSkillInfo__GetSkillRoot(*gSkillInfo, nRoot) != nullptr;
 	}
 
 	// The beginner has a root of its own in the newer jobs. The same as in TMS149, with some that came later
@@ -383,7 +405,7 @@ namespace {
 	void __fastcall CUISkill__SetSkillRootList_Hook(void* ecx, void* edx) {
 		_CUISkill__SetSkillRootList(ecx);
 		tabImages.clear();
-		int* pRoots = *reinterpret_cast<int**>((BYTE*)ecx + kTabRootsOffset);
+		int* pRoots = *reinterpret_cast<int**>((BYTE*)ecx + Addresses().nTabRootsOffset);
 		if (pRoots == nullptr) {
 			return;
 		}
@@ -424,61 +446,98 @@ namespace {
 
 	// Nothing is changed unless everything is where it should be
 	bool CheckClient() {
-		const struct {
+		const NewSkillAddresses& a = Addresses();
+		struct FunctionCheck {
 			DWORD dwAddress;
 			BYTE code[12];
-		} functions[] = {
-			{ kLoadLevelData, { 0xB8, 0x3B, 0xB1, 0xAD, 0x00, 0xE8, 0x37, 0x17, 0x32, 0x00, 0x81, 0xEC } },
-			{ kLoadSkill, { 0xB8, 0x6B, 0xAD, 0xAD, 0x00, 0xE8, 0x06, 0x36, 0x32, 0x00, 0x81, 0xEC } },
-			{ kLoadSkillRoot, { 0xB8, 0x16, 0xAA, 0xAD, 0x00, 0xE8, 0x00, 0x3B, 0x32, 0x00, 0x81, 0xEC } },
-			{ kGetSkillRootFromJob, { 0x53, 0x56, 0x57, 0x8B, 0x7C, 0x24, 0x10, 0x57, 0xE8, 0x8E, 0xEE, 0xFF } },
-			{ kSetSkillRootList, { 0x55, 0x8B, 0xEC, 0x51, 0x51, 0x53, 0x56, 0x57, 0x8D, 0x45, 0xF8, 0x8B } },
-			{ kGetSkillRootVisible, { 0x55, 0x8B, 0xEC, 0x51, 0x53, 0x56, 0x57, 0xFF, 0x75, 0x08, 0x89, 0x4D } },
-			{ kGetSkillRoot, { 0xB8, 0x40, 0xA9, 0xAD, 0x00, 0xE8, 0x29, 0x3C, 0x32, 0x00, 0x51, 0x51 } },
-			{ kGetJobName, { 0xB8, 0x6C, 0xC4, 0xAA, 0x00, 0xE8, 0x2B, 0x7A, 0x5D, 0x00, 0x83, 0xEC } },
-			{ kInsertLong, { 0x55, 0x8B, 0xEC, 0x51, 0x53, 0x8B, 0xD9, 0x8B, 0x03, 0x85, 0xC0, 0x56 } },
-			{ kAssignBstr, { 0x56, 0x57, 0x8B, 0x7C, 0x24, 0x0C, 0x8B, 0x07, 0x85, 0xC0, 0x8B, 0xF1 } },
-			{ kConstructBstr, { 0x56, 0xFF, 0x74, 0x24, 0x08, 0x8B, 0xF1, 0xE8, 0xF4, 0xF8, 0xFF, 0xFF } },
-			{ kDestructBstr, { 0x56, 0x8B, 0xF1, 0x8B, 0x0E, 0x85, 0xC9, 0x74, 0x08, 0xE8, 0xFD, 0x00 } },
 		};
-		for (const auto& function : functions) {
-			if (memcmp((const void*)function.dwAddress, function.code, sizeof(function.code)) != 0) {
+		const FunctionCheck functions113[] = {
+			{ a.dwLoadLevelData, { 0xB8, 0x3B, 0xB1, 0xAD, 0x00, 0xE8, 0x37, 0x17, 0x32, 0x00, 0x81, 0xEC } },
+			{ a.dwLoadSkill, { 0xB8, 0x6B, 0xAD, 0xAD, 0x00, 0xE8, 0x06, 0x36, 0x32, 0x00, 0x81, 0xEC } },
+			{ a.dwLoadSkillRoot, { 0xB8, 0x16, 0xAA, 0xAD, 0x00, 0xE8, 0x00, 0x3B, 0x32, 0x00, 0x81, 0xEC } },
+			{ a.dwGetSkillRootFromJob, { 0x53, 0x56, 0x57, 0x8B, 0x7C, 0x24, 0x10, 0x57, 0xE8, 0x8E, 0xEE, 0xFF } },
+			{ a.dwSetSkillRootList, { 0x55, 0x8B, 0xEC, 0x51, 0x51, 0x53, 0x56, 0x57, 0x8D, 0x45, 0xF8, 0x8B } },
+			{ a.dwGetSkillRootVisible, { 0x55, 0x8B, 0xEC, 0x51, 0x53, 0x56, 0x57, 0xFF, 0x75, 0x08, 0x89, 0x4D } },
+			{ a.dwGetSkillRoot, { 0xB8, 0x40, 0xA9, 0xAD, 0x00, 0xE8, 0x29, 0x3C, 0x32, 0x00, 0x51, 0x51 } },
+			{ a.dwGetJobName, { 0xB8, 0x6C, 0xC4, 0xAA, 0x00, 0xE8, 0x2B, 0x7A, 0x5D, 0x00, 0x83, 0xEC } },
+			{ a.dwInsertLong, { 0x55, 0x8B, 0xEC, 0x51, 0x53, 0x8B, 0xD9, 0x8B, 0x03, 0x85, 0xC0, 0x56 } },
+			{ a.dwAssignBstr, { 0x56, 0x57, 0x8B, 0x7C, 0x24, 0x0C, 0x8B, 0x07, 0x85, 0xC0, 0x8B, 0xF1 } },
+			{ a.dwConstructBstr, { 0x56, 0xFF, 0x74, 0x24, 0x08, 0x8B, 0xF1, 0xE8, 0xF4, 0xF8, 0xFF, 0xFF } },
+			{ a.dwDestructBstr, { 0x56, 0x8B, 0xF1, 0x8B, 0x0E, 0x85, 0xC9, 0x74, 0x08, 0xE8, 0xFD, 0x00 } },
+		};
+		const FunctionCheck functions121[] = {
+			{ a.dwLoadSkill, { 0xB8, 0x22, 0x73, 0xC6, 0x00, 0xE8, 0x37, 0x97, 0x3E, 0x00, 0x81, 0xEC } },
+			{ a.dwLoadSkillRoot, { 0xB8, 0xF6, 0x6E, 0xC6, 0x00, 0xE8, 0x31, 0x9C, 0x3E, 0x00, 0x81, 0xEC } },
+			{ a.dwGetSkillRootFromJob, { 0x53, 0x55, 0x56, 0x57, 0x8B, 0x7C, 0x24, 0x14, 0x57, 0xE8, 0xB2, 0xE7 } },
+			{ a.dwSetSkillRootList, { 0x55, 0x8B, 0xEC, 0x51, 0x51, 0x53, 0x56, 0x57, 0x8D, 0x45, 0xF8, 0x8B } },
+			{ a.dwGetSkillRootVisible, { 0x55, 0x8B, 0xEC, 0x51, 0x53, 0x56, 0x57, 0xFF, 0x75, 0x08, 0x89, 0x4D } },
+			{ a.dwGetSkillRoot, { 0xB8, 0x20, 0x6E, 0xC6, 0x00, 0xE8, 0x5A, 0x9D, 0x3E, 0x00, 0x51, 0x51 } },
+			{ a.dwGetJobName, { 0xB8, 0x88, 0x1C, 0xC3, 0x00, 0xE8, 0x05, 0xB7, 0x73, 0x00, 0x83, 0xEC } },
+			{ a.dwInsertLong, { 0x55, 0x8B, 0xEC, 0x51, 0x53, 0x56, 0x8B, 0xF1, 0x8B, 0x06, 0x85, 0xC0 } },
+			{ a.dwAssignBstr, { 0x56, 0xFF, 0x74, 0x24, 0x08, 0x8B, 0xF1, 0xE8, 0x33, 0x00, 0xFC, 0xFF } },
+			{ a.dwConstructBstr, { 0x56, 0xFF, 0x74, 0x24, 0x08, 0x8B, 0xF1, 0xE8, 0x5A, 0xF8, 0xFF, 0xFF } },
+			{ a.dwDestructBstr, { 0x56, 0x8B, 0xF1, 0x8B, 0x0E, 0x85, 0xC9, 0x74, 0x08, 0xE8, 0x03, 0xFB } },
+		};
+		const bool bIs121 = ClientVersion::Get() == ClientVersion::Id::V121;
+		const FunctionCheck* functions = bIs121 ? functions121 : functions113;
+		const size_t nFunctions = bIs121 ? _countof(functions121) : _countof(functions113);
+		for (size_t i = 0; i < nFunctions; i++) {
+			if (memcmp((const void*)functions[i].dwAddress, functions[i].code, sizeof(functions[i].code)) != 0) {
 				return false;
 			}
 		}
-		for (const auto& jump : kSkipJumps) {
+		size_t nJumps = 0;
+		const SkipJump* jumps = SkipJumps(nJumps);
+		for (size_t i = 0; i < nJumps; i++) {
+			const SkipJump& jump = jumps[i];
 			if (memcmp((const void*)jump.dwAddress, jump.code, sizeof(jump.code)) != 0 ||
 				*(const DWORD*)(jump.dwAddress + 2) != jump.dwOld - (jump.dwAddress + 6)) {
 				return false;
 			}
 		}
-		return IsCall(kTabImageCall, kFormat) && *(const DWORD*)kEnabledTabs == 5;
+		return IsCall(a.dwTabImageCall, a.dwFormat) && *(const DWORD*)a.dwEnabledTabs == (int)a.dwEnabledTabsValue;
 	}
 }
 
 namespace NewSkill {
 	bool Hook() {
+		const NewSkillAddresses& a = Addresses();
+		const bool bIs121 = ClientVersion::Get() == ClientVersion::Id::V121;
+		gSkillInfo = reinterpret_cast<void**>(a.dwSkillInfo);
+		CSkillInfo__GetSkillRoot = reinterpret_cast<decltype(CSkillInfo__GetSkillRoot)>(a.dwGetSkillRoot);
+		GetJobName = reinterpret_cast<decltype(GetJobName)>(a.dwGetJobName);
+		InsertLong = reinterpret_cast<decltype(InsertLong)>(a.dwInsertLong);
+		Format = reinterpret_cast<decltype(Format)>(a.dwFormat);
+		ConstructBstr = reinterpret_cast<decltype(ConstructBstr)>(a.dwConstructBstr);
+		AssignBstr = reinterpret_cast<decltype(AssignBstr)>(a.dwAssignBstr);
+		DestructBstr = reinterpret_cast<decltype(DestructBstr)>(a.dwDestructBstr);
 		if (!CheckClient()) {
 			DEBUG(L"Unable to match the skill data of the client");
 			return false;
 		}
 		bool ok = true;
-		for (const auto& jump : kSkipJumps) {
+		size_t nJumps = 0;
+		const SkipJump* jumps = SkipJumps(nJumps);
+		for (size_t i = 0; i < nJumps; i++) {
+			const SkipJump& jump = jumps[i];
 			ok = Write(jump.dwAddress + 2, jump.dwNew - (jump.dwAddress + 6)) && ok;
 		}
-		ok = Write(kTabImageCall + 1, (DWORD)FormatTabImage_Hook - (kTabImageCall + 5)) && ok;
-		ok = Write(kEnabledTabs, INT_MAX) && ok;
-		SADDR(&_CSkillInfo__LoadSkillRoot, kLoadSkillRoot);
-		SADDR(&_CSkillInfo__LoadSkill, kLoadSkill);
-		SADDR(&_SKILLLEVELDATA__LoadLevelData, kLoadLevelData);
-		SADDR(&_get_skill_root_from_job, kGetSkillRootFromJob);
-		SADDR(&_CUISkill__SetSkillRootList, kSetSkillRootList);
-		SADDR(&_CSkillInfo__GetSkillRootVisible, kGetSkillRootVisible);
-		return SHOOK(true, &_CSkillInfo__LoadSkillRoot, CSkillInfo__LoadSkillRoot_Hook) &&
+		ok = Write(a.dwTabImageCall + 1, (DWORD)FormatTabImage_Hook - (a.dwTabImageCall + 5)) && ok;
+		ok = Write(a.dwEnabledTabs, INT_MAX) && ok;
+		SADDR(&_CSkillInfo__LoadSkillRoot, a.dwLoadSkillRoot);
+		SADDR(&_CSkillInfo__LoadSkill, a.dwLoadSkill);
+		SADDR(&_get_skill_root_from_job, a.dwGetSkillRootFromJob);
+		SADDR(&_CUISkill__SetSkillRootList, a.dwSetSkillRootList);
+		SADDR(&_CSkillInfo__GetSkillRootVisible, a.dwGetSkillRootVisible);
+		bool hooked = SHOOK(true, &_CSkillInfo__LoadSkillRoot, CSkillInfo__LoadSkillRoot_Hook) &&
 			SHOOK(true, &_CSkillInfo__LoadSkill, CSkillInfo__LoadSkill_Hook) &&
-			SHOOK(true, &_SKILLLEVELDATA__LoadLevelData, SKILLLEVELDATA__LoadLevelData_Hook) &&
 			SHOOK(true, &_get_skill_root_from_job, get_skill_root_from_job_Hook) &&
 			SHOOK(true, &_CUISkill__SetSkillRootList, CUISkill__SetSkillRootList_Hook) &&
-			SHOOK(true, &_CSkillInfo__GetSkillRootVisible, CSkillInfo__GetSkillRootVisible_Hook) && ok;
+			SHOOK(true, &_CSkillInfo__GetSkillRootVisible, CSkillInfo__GetSkillRootVisible_Hook);
+		if (!bIs121) {
+			SADDR(&_SKILLLEVELDATA__LoadLevelData, a.dwLoadLevelData);
+			hooked = SHOOK(true, &_SKILLLEVELDATA__LoadLevelData, SKILLLEVELDATA__LoadLevelData_Hook) && hooked;
+		}
+		return hooked && ok;
 	}
 }

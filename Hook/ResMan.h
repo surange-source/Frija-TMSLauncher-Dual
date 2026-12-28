@@ -3,7 +3,7 @@
 #include "com/com.h"
 
 namespace ResMan {
-	bool Extend(Rosemary& r);
+	bool Extend();
 	_variant_t GetObjectA(std::wstring wsPath);
 	// Forget resources that weren't used for this time in milliseconds. What is still in use stays in memory. TMS113 only
 	void FlushCache(DWORD dwAge);

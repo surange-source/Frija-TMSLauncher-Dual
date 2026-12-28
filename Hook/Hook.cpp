@@ -23,15 +23,15 @@
 #include "LoginUI.h"
 #include "Logo.h"
 #include "LongValue.h"
-#include "NewAction.h"
-#include "NewSkill.h"
+#include "NpcDialog.h"
 #include "MaxHp.h"
 #include "MaxLevel.h"
 #include "MeleeSwing.h"
 #include "MemorySaver.h"
 #include "NameTag.h"
 #include "Network.h"
-#include "NpcDialog.h"
+#include "NewAction.h"
+#include "NewSkill.h"
 #include "PointAllocation.h"
 #include "QuickSlot.h"
 #include "ResMan.h"
@@ -39,11 +39,12 @@
 #include "SameSexMarriage.h"
 #include "ScreenShake.h"
 #include "SkillCast.h"
+#include "SpiritClawNoConsume.h"
 #include "StatWindow.h"
 #include "SysOpt.h"
-#include "UiScale.h"
 #include "Wnd.h"
 
+#include "Resources/ClientVersion.h"
 #include "Resources/Config.h"
 
 #include <imm.h>
@@ -52,7 +53,6 @@
 namespace {
 	static Rosemary gMapleR;
 	static bool bGetStartupInfoALoaded = false;
-	static bool bInitialized = false;
 
 	// Make sure the executable unpacks itself.
 	bool IsEXECaller(void* pReturnAddress) {
@@ -72,10 +72,21 @@ namespace {
 		return true;
 	}
 
+	// TMS121 can't load NameSpace.dll yet at the first GetStartupInfoA (LoadLibrary fails with
+	// ERROR_DLL_INIT_FAILED), so HookFiles runs on the first CreateMutexA instead. On TMS113 it
+	// also runs at the second GetStartupInfoA, right before WinMain (see below).
+	static bool bHookFilesPending = false;
+	static bool bInitialized = false;
+
 	static auto _GetStartupInfoA = decltype(&GetStartupInfoA)(GetProcAddress(GetModuleHandleW(L"KERNEL32"), "GetStartupInfoA"));
 	VOID WINAPI GetStartupInfoA_Hook(LPSTARTUPINFOA lpStartupInfo) {
 		if (!bGetStartupInfoALoaded && IsEXECaller(_ReturnAddress())) {
 			bGetStartupInfoALoaded = true;
+			DEBUG(L"MapleStory base=" + Int2String((ULONG_PTR)GetModuleHandleW(nullptr)));
+			// The fixed-address features below select their tables by this, so it must run before ErrorLog
+			if (!ClientVersion::Init()) {
+				DEBUG(L"Unable to detect the client version");
+			}
 			// Before all other patches, so that it also records their errors
 			if (!ErrorLog::Hook()) {
 				DEBUG(L"Unable to record why the client closes");
@@ -91,7 +102,7 @@ namespace {
 			if (!Network::FixDomain(gMapleR)) {
 				DEBUG(L"Unable to fix domain");
 			}
-			if (!AntiCheat::RemoveLocaleCheck(gMapleR)) {
+			if (!AntiCheat::RemoveLocaleCheck()) {
 				DEBUG(L"Unable to remove locale check");
 			}
 			// Click Play button
@@ -108,16 +119,22 @@ namespace {
 				DEBUG(L"Unable to hook send");
 			}
 			// Load AntiCheat 
-			if (!AntiCheat::RemoveSecurityClient(gMapleR)) {
+			if (!AntiCheat::RemoveSecurityClient()) {
 				DEBUG(L"Unable to remove SecurityClient");
 			}
-			// Open the wz files
+			// Open the wz files. TMS113 waits for the client to be initialized (below);
+			// TMS121 can't load NameSpace.dll yet, so it runs on the first CreateMutexA
+			if (Config::IsUnmapCharacter) {
+				if (ClientVersion::Get() == ClientVersion::Id::V121) {
+					bHookFilesPending = true;
+				}
+			}
 			// Check if base.wz exists? wz default mode or img mode
 			// Check if multiple.wz exists? wz multiple mode or wz default mode
 			if (!HookEx::Mount(gMapleR, Network::GetMapleVersion(), &Config::MapleWZKey)) {
 				DEBUG(L"Unable to mount ResMan");
 			}
-			if (!ResMan::Extend(gMapleR)) {
+			if (!ResMan::Extend()) {
 				DEBUG(L"Unable to extend ResMan");
 			}
 			if (!ErrorLog::HookResources()) {
@@ -145,45 +162,49 @@ namespace {
 				DEBUG(L"Unable to raise the level limit");
 			}
 			// Game window is loaded
-			if (!Wnd::FixWindowMode(gMapleR)) {
+			if (!Wnd::FixWindowMode()) {
 				DEBUG(L"Unable to fix window mode");
 			}
-			if (!Gr2D::FixDisplayMode()) {
+			// A window also starts on 144/165 Hz monitors without a 800x600 mode at that rate (TMS113 only)
+			if (ClientVersion::Get() == ClientVersion::Id::V113 && !Gr2D::FixDisplayMode()) {
 				DEBUG(L"Unable to fix the display mode");
 			}
 			// Opening logo is played
-			if (Config::IsSkipLogo && !Logo::Skip(gMapleR)) {
+			if (Config::IsSkipLogo && !Logo::Skip()) {
 				DEBUG(L"Unable to skip logo");
 			}
 			// Animation displayer is created
-			if (!ScreenShake::FixInit(gMapleR)) {
+			if (!ScreenShake::FixInit()) {
 				DEBUG(L"Unable to fix the screen shake");
 			}
 			// Login UI is loaded
-			if (Config::IsRemoveLoginButtons && !LoginUI::RemoveButtons(gMapleR)) {
+			if (Config::IsRemoveLoginButtons && !LoginUI::RemoveButtons()) {
 				DEBUG(L"Unable to remove login buttons");
 			}
 			// Enter field, or choose a resolution in the system option window
 			if (Config::IsChangeResolution) {
-				if (!Resolution::Hook() || !SysOpt::Hook()) {
+				const bool bResolution = Resolution::Hook();
+				if (!bResolution) {
 					DEBUG(L"Unable to add the resolution option");
 				}
-				else {
-					if (!UiScale::Hook()) {
-						DEBUG(L"Unable to enlarge the status bar");
-					}
+				// The system option window itself does not need the resolution switch
+				const bool bSysOpt = SysOpt::Hook();
+				if (!bSysOpt) {
+					DEBUG(L"Unable to add the system option window");
+				}
+				if (bResolution && bSysOpt) {
 					if (!QuickSlot::Hook()) {
 						DEBUG(L"Unable to dock the quick slots");
 					}
-					if (Config::IsChangeSkillEffect && !SysOpt::HookSkillEffect()) {
-						DEBUG(L"Unable to add the skill effect options");
-					}
-					if (Config::IsChangeDamageNumber && !SysOpt::HookDamageNumber()) {
-						DEBUG(L"Unable to add the damage number options");
-					}
+				}
+				if (bSysOpt && Config::IsChangeSkillEffect && !SysOpt::HookSkillEffect()) {
+					DEBUG(L"Unable to add the skill effect options");
+				}
+				if (bSysOpt && Config::IsChangeDamageNumber && !SysOpt::HookDamageNumber()) {
+					DEBUG(L"Unable to add the damage number options");
 				}
 			}
-			if (!AntiCheat::RemoveRenderFrameCheck(gMapleR)) {
+			if (!AntiCheat::RemoveRenderFrameCheck()) {
 				DEBUG(L"Unable to remove Render Frame Check");
 			}
 			if (!ItemPath::Hook()) {
@@ -193,11 +214,36 @@ namespace {
 			if (!AvatarPath::Hook()) {
 				DEBUG(L"Unable to add the hairs and faces of newer clients");
 			}
-			if (!AntiCheat::RemoveEnterFieldCheck(gMapleR)) {
-				DEBUG(L"Unable to remove Enter Field Check");
+			// Open the skill window
+			if (!EquipSkill::Hook()) {
+				DEBUG(L"Unable to show the skills of the equipment");
+			}
+			// Use the Maker skill
+			if (!ItemMaker::Hook()) {
+				DEBUG(L"Unable to change the recipes of the Maker skill");
+			}
+			// Load the skills at startup
+			if (!NewSkill::Hook()) {
+				DEBUG(L"Unable to read the skills of newer clients");
+			}
+			if (!NewAction::Hook()) {
+				DEBUG(L"Unable to add the actions of newer clients");
+			}
+			// Use a skill
+			if (!SkillCast::Hook()) {
+				DEBUG(L"Unable to use the skills of newer clients");
+			}
+			if (!AutoSkill::Hook()) {
+				DEBUG(L"Unable to use skills automatically");
+			}
+			else {
+				AutoSkill::Enable(Config::IsAutoSkill);
+			}
+			if (Config::IsSpiritClawNoConsume && !SpiritClawNoConsume::Hook()) {
+				DEBUG(L"Unable to cast Spirit Claw without throwing stars");
 			}
 			// Jump
-			if (!DoubleJump::Hook()) {
+			if (Config::IsDoubleJump && !DoubleJump::Hook()) {
 				DEBUG(L"Unable to hook the jump key");
 			}
 			// Sit on a chair
@@ -212,58 +258,48 @@ namespace {
 				DEBUG(L"Unable to correct the chat balloons of newer clients");
 			}
 			// Attack
-			if (!DamageNumber::Hook() || !DamageSkin::Hook(Config::DamageSkinID)) {
+			if (!DamageNumber::Hook()) {
+				DEBUG(L"Unable to add the damage numbers");
+			}
+			if (!DamageSkin::Hook(Config::DamageSkinID)) {
 				DEBUG(L"Unable to add the damage skins");
 			}
-			if (!MeleeSwing::Hook()) {
+			// Get a buff
+			if (Config::IsShowBuffTime && !BuffTime::Hook()) {
+				DEBUG(L"Unable to show the time of the buffs");
+			}
+			if (Config::IsNoMeleeSwing && !MeleeSwing::Remove()) {
 				DEBUG(L"Unable to remove the melee swing");
 			}
-			if (!ActionLock::Hook()) {
+			if (Config::IsNoActionLock && !ActionLock::Remove()) {
 				DEBUG(L"Unable to remove the action lock");
 			}
 			// Put on an equipment
 			if (!CashGender::Hook()) {
 				DEBUG(L"Unable to allow the cash equipment of the other gender");
 			}
-			// Load the skills at startup
-			if (!NewSkill::Hook()) {
-				DEBUG(L"Unable to read the skills of newer clients");
-			}
-			if (!NewAction::Hook()) {
-				DEBUG(L"Unable to add the actions of newer clients");
-			}
-			// Use a skill
-			if (!SkillCast::Hook()) {
-				DEBUG(L"Unable to use the skills of newer clients");
-			}
-			// Get a buff
-			if (Config::IsShowBuffTime && !BuffTime::Hook()) {
-				DEBUG(L"Unable to show the time of the buffs");
-			}
-			// Open the skill window
-			if (!EquipSkill::Hook()) {
-				DEBUG(L"Unable to show the skills of the equipment");
-			}
-			if (!AutoSkill::Hook()) {
-				DEBUG(L"Unable to use skills automatically");
-			}
-			// Use the Maker skill
-			if (!ItemMaker::Hook()) {
-				DEBUG(L"Unable to change the recipes of the Maker skill");
+			else {
+				CashGender::Enable(Config::IsNoCashGenderLimit);
 			}
 			// Propose with an engagement ring box
 			if (!SameSexMarriage::Hook()) {
 				DEBUG(L"Unable to allow same-sex marriage");
 			}
+			else {
+				SameSexMarriage::Enable(Config::IsSameSexMarriage);
+			}
 			// Add ability or skill points
 			if (Config::IsFastPointAllocation && !PointAllocation::RemoveInterval()) {
 				DEBUG(L"Unable to remove the interval of point allocation");
 			}
-			if (!PointAllocation::HookPrimaryStat()) {
+			if (Config::IsPrimaryStatOnly && !PointAllocation::HookPrimaryStat()) {
 				DEBUG(L"Unable to change the automatic point allocation");
 			}
 			if (!PointAllocation::HookAnyJob()) {
 				DEBUG(L"Unable to allow skill points for every job");
+			}
+			else {
+				PointAllocation::EnableAnyJob(Config::IsNoSkillJobLimit);
 			}
 			// Open the stat window
 			if (Config::IsWideStatDetail && !StatWindow::WidenDetail()) {
@@ -280,11 +316,11 @@ namespace {
 				DEBUG(L"Unable to change the mouse wheel in the NPC dialog");
 			}
 			// Enter cash shop
-			if (!CashShop::HookSaleInfo(gMapleR)) {
+			if (!CashShop::HookSaleInfo()) {
 				DEBUG(L"Unable to hook cash shop sale info");
 			}
 			// Exit game
-			if (!AntiCheat::RemoveTerminationError(gMapleR)) {
+			if (!AntiCheat::RemoveTerminationError()) {
 				DEBUG(L"Unable to remove termination error");
 			}
 			// After all patches: the client allocates almost everything later
@@ -293,7 +329,7 @@ namespace {
 			}
 		}
 		// The runtime of the client calls it again right before WinMain. Its global objects exist now, but no WZ file is open yet
-		else if (bGetStartupInfoALoaded && !bInitialized && IsEXECaller(_ReturnAddress())) {
+		else if (bGetStartupInfoALoaded && !bInitialized && ClientVersion::Get() != ClientVersion::Id::V121 && IsEXECaller(_ReturnAddress())) {
 			bInitialized = true;
 			if (Config::IsUnmapCharacter && !MemorySaver::HookFiles()) {
 				DEBUG(L"Unable to read the large WZ files from the disk");
@@ -308,6 +344,12 @@ namespace {
 	// CreateMutexA is the first Windows library call after the executable unpacks itself. 
 	static auto _CreateMutexA = decltype(&CreateMutexA)(GetProcAddress(GetModuleHandleW(L"KERNEL32"), "CreateMutexA"));
 	HANDLE WINAPI CreateMutexA_Hook(LPSECURITY_ATTRIBUTES lpMutexAttributes, BOOL bInitialOwner, LPCSTR lpName) {
+		if (bHookFilesPending) {
+			bHookFilesPending = false;
+			if (!MemorySaver::HookFiles()) {
+				DEBUG(L"Unable to read the large WZ files from the disk");
+			}
+		}
 		if (Config::IsMultipleClient) {
 			// Put this condition at the bottom
 			if (lpName && strstr(lpName, "WvsClientMtx")) {

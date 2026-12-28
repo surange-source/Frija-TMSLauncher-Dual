@@ -1,7 +1,7 @@
 #include "pch.h"
 #include "CashShop.h"
 
-#include "Resources/AOBList.h"
+#include "Resources/ClientVersion.h"
 
 #include <unordered_set>
 #include <vector>
@@ -12,21 +12,22 @@ namespace {
 	const DWORD kHiddenFlag = 0x80000000;
 	const DWORD kHiddenMark = kHiddenFlag | 1;
 
-	// TMS113 CWvsContext
-	const size_t kOriginalCommodityOffset = 0x342C; // ZArray<ZRef<CS_COMMODITY>>, read from Commodity.img
-	const size_t kCommodityOffset = 0x3430; // The same with the rows of the server, the list of the shop
-	// TMS113 CS_COMMODITY
-	const size_t kSNOffset = 0x0C;
-	const size_t kOnSaleOffset = 0x40;
-	const size_t kClassOffset = 0x44; // The label: 0 new, 1 sale, 2 hot, 3 event, -1 none
+	// CWvsContext, ZArray<ZRef<CS_COMMODITY>> read from Commodity.img. The offsets differ
+	// per version (see the SetSaleInfo patterns); CS_COMMODITY gained fields before
+	// bOnSale in TMS121, so its offset moved too. Set in HookSaleInfo()
+	size_t kOriginalCommodityOffset = 0x342C;
+	size_t kCommodityOffset = 0x3430; // The same with the rows of the server, the list of the shop
+	size_t kOnSaleOffset = 0x40;
+	size_t kClassOffset = 0x44; // The label: 0 new, 1 sale, 2 hot, 3 event, -1 none
+	const size_t kSNOffset = 0x0C; // CS_COMMODITY, the same in both versions
+	// Calls in CWvsContext::SetSaleInfo, from its start. The same offsets in both versions
+	const size_t kRowCountCall = 0xD1; // CInPacket::Decode2, the number of rows
+	const size_t kRowSerialCall = 0xF7; // CInPacket::Decode4, the serial at the start of a row
+	const size_t kAfterRowsCall = 0x250; // CInPacket::Decode2, the first read after the rows
 	// TMS113 CInPacket
 	const size_t kPacketBufferOffset = 0x08;
 	const size_t kPacketLengthOffset = 0x0C;
 	const size_t kPacketPositionOffset = 0x14;
-	// TMS113 calls in CWvsContext::SetSaleInfo, from its start
-	const size_t kRowCountCall = 0xD1; // 00A42600 CInPacket::Decode2, the number of rows
-	const size_t kRowSerialCall = 0xF7; // 00A42626 CInPacket::Decode4, the serial at the start of a row
-	const size_t kAfterRowsCall = 0x250; // 00A4277F CInPacket::Decode2, the first read after the rows
 
 	struct CommodityRef {
 		void* pVTable;
@@ -87,9 +88,8 @@ namespace {
 		gReader.pPacket = nullptr;
 	}
 
-	// TMS113 unsigned __int16 __thiscall CInPacket::Decode2(CInPacket *this)
+	// CInPacket::Decode2 / Decode4, set in HookRows()
 	WORD(__thiscall* _CInPacket__Decode2)(void* ecx) = nullptr;
-	// TMS113 int __thiscall CInPacket::Decode4(CInPacket *this)
 	DWORD(__thiscall* _CInPacket__Decode4)(void* ecx) = nullptr;
 
 	WORD __fastcall RowCount_Hook(void* pPacket, void* edx) {
@@ -175,7 +175,7 @@ namespace {
 		}
 	}
 
-	// TMS113 void __thiscall CWvsContext::SetSaleInfo(void *this, CInPacket *iPacket)
+	// CWvsContext::SetSaleInfo(void *this, CInPacket *iPacket)
 	void(__thiscall* _CWvsContext__SetSaleInfo)(void* ecx, void* iPacket) = nullptr;
 
 	// The client throws on a row that is too short. The packet must have its own content back before it is destroyed
@@ -227,18 +227,31 @@ namespace CashShop {
 		gRowTotal += count;
 	}
 
-	bool HookSaleInfo(Rosemary& r) {
-		// The pattern contains the offset of the original list, so it can't match another layout
-		ULONG_PTR uSetSaleInfo = r.Scan(AOB_Scan_CWvsContext__SetSaleInfo);
-		if (uSetSaleInfo == 0) {
+	bool HookSaleInfo() {
+		struct SaleInfoAddresses {
+			DWORD dwSetSaleInfo;
+			BYTE code[8];
+		};
+		const SaleInfoAddresses kSaleInfo113 = { 0x00A4252F, { 0xB8, 0x8C, 0x17, 0xB1, 0x00, 0xE8, 0xE3, 0x82 } };
+		const SaleInfoAddresses kSaleInfo121 = { 0x00BBD0C0, { 0xB8, 0xF8, 0x64, 0xCA, 0x00, 0xE8, 0x32, 0xFD } };
+		// An unknown version uses the TMS113 addresses and fails the check below
+		const SaleInfoAddresses& a = ClientVersion::Get() == ClientVersion::Id::V121 ? kSaleInfo121 : kSaleInfo113;
+		// The entry check also guards the layout offsets HookRows derives from it
+		if (memcmp((const void*)a.dwSetSaleInfo, a.code, sizeof(a.code)) != 0) {
 			DEBUG(L"Unable find CWvsContext::SetSaleInfo");
 			return false;
 		}
-		gRowsHooked = HookRows(uSetSaleInfo);
+		if (ClientVersion::Get() == ClientVersion::Id::V121) {
+			kOriginalCommodityOffset = 0x3B6C;
+			kOnSaleOffset = 0x4C;
+			kClassOffset = 0x50;
+		}
+		kCommodityOffset = kOriginalCommodityOffset + sizeof(DWORD);
+		gRowsHooked = HookRows(a.dwSetSaleInfo);
 		if (!gRowsHooked) {
 			DEBUG(L"Unable to hook the rows of CWvsContext::SetSaleInfo");
 		}
-		SADDR(&_CWvsContext__SetSaleInfo, uSetSaleInfo); // TMS113(00A4252F)
+		SADDR(&_CWvsContext__SetSaleInfo, (ULONG_PTR)a.dwSetSaleInfo);
 		return SHOOK(true, &_CWvsContext__SetSaleInfo, CWvsContext__SetSaleInfo_Hook);
 	}
 }

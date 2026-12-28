@@ -1,9 +1,52 @@
 #include "pch.h"
 #include "Anticheat.h"
 
-#include "Resources/AOBList.h"
+#include "Resources/ClientVersion.h"
 
 namespace {
+	struct AntiCheatAddresses {
+		DWORD dwBig5Cmp; // cmp eax, 3B6h in WinMain, the locale check
+		DWORD dwHSKeySite; // call StopKeyCrypt / jmp +5 / call StartKeyCrypt
+		DWORD dwIsInstJe; // je in CWvsApp::SetUp, skipping the SecurityClient calls when it is not instantiated
+		BYTE isInstCode[8];
+		DWORD dwClearModule; // CSecurityClient::ClearModule entry
+		BYTE clearModuleCode[8];
+		DWORD dwRenderFrame; // IWzGr2D::RenderFrame entry
+		DWORD dwRenderFrameJmp; // In CWvsApp::Run, where the VM-protected callers rejoin RenderFrame
+		BYTE renderFrameJmpCode[15];
+	};
+	const AntiCheatAddresses kAntiCheat113 = {
+		0x00A0DD86, 0x00A1AD26, 0x00A11996, { 0x74, 0x21, 0x8B, 0x0D, 0x38, 0x1C, 0xBF, 0x00 },
+		0x00A6D746, { 0xB8, 0xF0, 0x3B, 0xB1, 0x00, 0xE8, 0xCC, 0xD0 },
+		0x0077CE68, 0x00A12745, { 0x6A, 0x01, 0xFF, 0x15, 0xFC, 0x54, 0xBF, 0x00, 0x8B, 0x45, 0x08, 0x83, 0x38, 0x00, 0x75 },
+	};
+	const AntiCheatAddresses kAntiCheat121 = {
+		0x00B7FF8E, 0x00B8FE3B, 0x00B84FF6, { 0x74, 0x21, 0x8B, 0x0D, 0xD0, 0x45, 0xDA, 0x00 },
+		0x00BEDE7F, { 0xB8, 0x88, 0x8B, 0xCA, 0x00, 0xE8, 0x73, 0xEF },
+		0x00844D68, 0x00B86310, { 0x6A, 0x01, 0xFF, 0x15, 0x44, 0x93, 0xDA, 0x00, 0x8B, 0x45, 0x08, 0x83, 0x38, 0x00, 0x75 },
+	};
+	// An unknown version uses the TMS113 addresses and fails every check below
+	const AntiCheatAddresses& Addresses() {
+		return ClientVersion::Get() == ClientVersion::Id::V121 ? kAntiCheat121 : kAntiCheat113;
+	}
+	const BYTE kRenderFrameCode[] = { 0x56, 0x8B, 0xF1, 0x8B, 0x06, 0x57, 0x56, 0xFF };
+	const BYTE kBig5CmpCode[] = { 0x3D, 0xB6, 0x03, 0x00, 0x00 };
+	const BYTE kRetCode[] = { 0x31, 0xC0, 0xC3 }; // xor eax, eax / ret
+
+	bool WriteBytesAt(DWORD dwAddress, const BYTE* pCode, size_t nSize) {
+		DWORD dwProtect;
+		if (!VirtualProtect((void*)dwAddress, nSize, PAGE_EXECUTE_READWRITE, &dwProtect)) {
+			return false;
+		}
+		memcpy((void*)dwAddress, pCode, nSize);
+		VirtualProtect((void*)dwAddress, nSize, dwProtect, &dwProtect);
+		FlushInstructionCache(GetCurrentProcess(), (void*)dwAddress, nSize);
+		return true;
+	}
+
+	bool WriteByteAt(DWORD dwAddress, BYTE value) {
+		return WriteBytesAt(dwAddress, &value, sizeof(value));
+	}
 
 	// CRC
 	ULONG_PTR uRenderFrameAddress = 0;
@@ -69,47 +112,38 @@ namespace {
 		return _IWzGr2D__RenderFrame(ecx);
 	}
 
-	bool RemoveHSKey(Rosemary& r) {
-		// TMS113-TMS183
-		ULONG_PTR uAddress = r.Scan(AOB_Scan_HS_Key_Crypt);
-		if (uAddress == 0) {
+	bool RemoveHSKey() {
+		const AntiCheatAddresses& a = Addresses();
+		const DWORD dwSite = a.dwHSKeySite;
+		if (*(const BYTE*)(dwSite + 5) != 0xEB || *(const BYTE*)(dwSite + 6) != 0x05 ||
+			*(const BYTE*)(dwSite + 0x0C) != 0x66) {
 			DEBUG(L"Unable find HS Key");
 			return false;
 		}
-		ULONG_PTR uStartKeyCrypt = uAddress + 0x05 + *(ULONG_PTR*)(uAddress + 0x01);
-		ULONG_PTR uStopKeyCrypt = uAddress + 0x0C + *(ULONG_PTR*)(uAddress + 0x08);
-		return r.WriteCode(uStartKeyCrypt, AOB_Code_Ret) &&
-			r.WriteCode(uStopKeyCrypt, AOB_Code_Ret);
-	}
-
-	bool HSThing(Rosemary& r) {
-		// TMS157.2 HS things (when enter character select page)
-		ULONG_PTR uAddress = r.Scan(AOB_Scan_HS_Enter_Character_Page_TMS157);
-		if (uAddress == 0) {
-			DEBUG(L"Unable find HSThing");
-			return false;
-		}
-		return r.JMP(uAddress, uAddress + 0x4E); //r.JMP(0x60ED4F, 0x60ED9D);
+		const DWORD dwStartKeyCrypt = dwSite + 5 + *(const LONG*)(dwSite + 1);
+		const DWORD dwStopKeyCrypt = dwSite + 0x0C + *(const LONG*)(dwSite + 8);
+		return WriteBytesAt(dwStartKeyCrypt, kRetCode, sizeof(kRetCode)) &&
+			WriteBytesAt(dwStopKeyCrypt, kRetCode, sizeof(kRetCode));
 	}
 }
 
 namespace AntiCheat {
 
-	bool RemoveLocaleCheck(Rosemary& r) {
-		ULONG_PTR uAddress = r.Scan(AOB_Scan_WinMain_Big5_Check);
-		if (uAddress == 0) {
+	bool RemoveLocaleCheck() {
+		const AntiCheatAddresses& a = Addresses();
+		if (memcmp((const void*)a.dwBig5Cmp, kBig5CmpCode, sizeof(kBig5CmpCode)) != 0) {
 			DEBUG(L"Unable find WinMain Big5");
 			return false;
 		}
-		ULONG_PTR uCheckAddress = uAddress + 5;
-		auto bCheck = (BYTE*)(uCheckAddress);
+		const DWORD dwCheckAddress = a.dwBig5Cmp + 5;
+		auto bCheck = (BYTE*)(dwCheckAddress);
 		if (bCheck[0] == 0x74) {
 			// short jump 0x74
-			return r.WriteByte(uCheckAddress, 0xEB);
+			return WriteByteAt(dwCheckAddress, 0xEB);
 		}
 		else if (bCheck[0] == 0x0F) {
 			// near jump 0x0F 0x84
-			return r.WriteByte(uCheckAddress, 0x90) && r.WriteByte(uCheckAddress + 1, 0xE9);
+			return WriteByteAt(dwCheckAddress, 0x90) && WriteByteAt(dwCheckAddress + 1, 0xE9);
 		}
 		else {
 			DEBUG(L"Unknown jmp");
@@ -117,100 +151,40 @@ namespace AntiCheat {
 		}
 	}
 
-	bool RemoveSecurityClient(Rosemary& r) {
-		ULONG_PTR uAddress = 0;
-		size_t index;
-		size_t length = AOB_Scan_CSecurityClient__IsInstantiated_Calls.size();
-		for (index = 0; index < length; index++)
-		{
-			uAddress = r.Scan(AOB_Scan_CSecurityClient__IsInstantiated_Calls[index]);
-			if (uAddress > 0) {
-				break;
-			}
-		}
-		if (uAddress == 0) {
+	bool RemoveSecurityClient() {
+		const AntiCheatAddresses& a = Addresses();
+		if (memcmp((const void*)a.dwIsInstJe, a.isInstCode, sizeof(a.isInstCode)) != 0) {
 			DEBUG(L"Unable find CSecurityClient::IsInstantiated");
 			return false;
 		}
-		if (index < 4) {
-			// TMS113-TMS183 is HS Version
-			if (!RemoveHSKey(r)) {
-				return false;
-			}
-		}
-		if (index == 0) {
-			// TMS113-TMS121 easy HS
-			return r.WriteByte(uAddress, 0xEB);
-		}
-		else if (index == 1) {
-			// TMS145 can't find TSingleton<CSecurityClient>::IsInstantiated in CWvsApp::ZtlExceptionHandler
-			ULONG_PTR CSecurityClientIsInstantiated = uAddress + 0x08;
-			return r.WriteCode(CSecurityClientIsInstantiated, AOB_Code_Ret);
-		}
-		else if (index < 5) {
-			// TMS122-TMS192
-			// Call TSingleton<CSecurityClient>::IsInstantiated in CWvsApp::ZtlExceptionHandler(68 00 00 00 80 6A 02)
-			ULONG_PTR CSecurityClientIsInstantiated = GetFuncAddress(uAddress);
-			return r.WriteCode(CSecurityClientIsInstantiated, AOB_Code_Ret);
-		}
-		else if (index == 5) {
-			// TMS194 can't find TSingleton<CSecurityClient>::IsInstantiated in CWvsApp::ZtlExceptionHandler
-			// Call TSingleton<CSecurityClient>::GetInstance in CSecurityClient::EncodeMemoryCheckResult
-			ULONG_PTR CSecurityClientIsInstantiated = GetFuncAddress(uAddress) + 0x06;
-			return r.WriteCode(CSecurityClientIsInstantiated, AOB_Code_Ret);
-		}
-		else {
-			DEBUG(L"Unknown index in RemoveAntiCheat");
+		if (!RemoveHSKey()) {
 			return false;
 		}
-		return true;
+		// TMS113-TMS121 easy HS: turn the je over the SecurityClient calls in
+		// CWvsApp::SetUp into an unconditional jump, so those calls are
+		// always skipped, whether the instance exists or not
+		return WriteByteAt(a.dwIsInstJe, 0xEB);
 	}
 
-	bool RemoveTerminationError(Rosemary& r)
+	bool RemoveTerminationError()
 	{
-		ULONG_PTR uAddress = 0;
-		size_t length = AOB_Scan_CSecurityClient__ClearModule_Addrs.size();
-		for (size_t index = 0; index < length; index++)
-		{
-			uAddress = r.Scan(AOB_Scan_CSecurityClient__ClearModule_Addrs[index]);
-			if (uAddress > 0) {
-				break;
-			}
-		}
-		if (uAddress == 0) {
+		const AntiCheatAddresses& a = Addresses();
+		if (memcmp((const void*)a.dwClearModule, a.clearModuleCode, sizeof(a.clearModuleCode)) != 0) {
 			DEBUG(L"Unable find CSecurityClient::ClearModule");
 			return false;
 		}
-		return r.WriteCode(uAddress, AOB_Code_Ret);
+		return WriteBytesAt(a.dwClearModule, kRetCode, sizeof(kRetCode));
 	}
 
-	bool RemoveRenderFrameCheck(Rosemary& r) {
-		uRenderFrameAddress = r.Scan(AOB_Scan_IWzGr2D__RenderFrame); // IWzGr2D::RenderFrame
-		if (uRenderFrameAddress == 0) {
+	bool RemoveRenderFrameCheck() {
+		const AntiCheatAddresses& a = Addresses();
+		if (memcmp((const void*)a.dwRenderFrame, kRenderFrameCode, sizeof(kRenderFrameCode)) != 0 ||
+			memcmp((const void*)a.dwRenderFrameJmp, a.renderFrameJmpCode, sizeof(a.renderFrameJmpCode)) != 0) {
 			return false;
 		}
-		uRenderFrameJmpVMAddress = r.Scan(AOB_Scan_IWzGr2D__RenderFrame_JMP_CWvsApp__Run); // CWvsApp::Run
-		if (uRenderFrameJmpVMAddress == 0) {
-			return false;
-		}
+		uRenderFrameAddress = a.dwRenderFrame;
+		uRenderFrameJmpVMAddress = a.dwRenderFrameJmp;
 		SADDR(&_IWzGr2D__RenderFrame, uRenderFrameAddress);
 		return SHOOK(true, &_IWzGr2D__RenderFrame, IWzGr2D__RenderFrame_Hook);
-	}
-
-	bool RemoveEnterFieldCheck(Rosemary& r) {
-		ULONG_PTR uAddress = r.Scan(AOB_Scan_CWvsContext__OnEnterField);
-		if (uAddress == 0) {
-			return false;
-		}
-		// Enter_VM AOB start at E9 8C 00 00 00
-		ULONG_PTR uOnEnterField_Enter_VM = uAddress + 0x10;
-		// Leave_VM AOB start at 8B 8D ?? FE FF FF 
-		ULONG_PTR uOnEnterField_Leave_VM = uOnEnterField_Enter_VM + 0x91; // <-Enter_VM+0x91
-
-		if (!uOnEnterField_Enter_VM || !uOnEnterField_Leave_VM) {
-			return false;
-		}
-
-		return r.JMP(uOnEnterField_Enter_VM, uOnEnterField_Leave_VM);
 	}
 }

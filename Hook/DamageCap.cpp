@@ -3,9 +3,9 @@
 #include "DamageCap.h"
 #include "DamageSkin.h"
 #include "EquipSkill.h"
-#include "ErrorLog.h"
 #include "ItemMaker.h"
-#include "ServerOptions.h"
+#include "ErrorLog.h"
+#include "Resources/ClientVersion.h"
 
 namespace {
 	// The client keeps the damage of a hit in a signed 32-bit value everywhere: in the attack, in every packet and on the
@@ -22,69 +22,85 @@ namespace {
 	const __int64 kMaxCap = 999999999999999;
 
 	// DAMAGE_CAP in send.ini of Frija-v113: the cap as a 64-bit value. The client ignores unknown packets.
-	// This hook also receives DAMAGE_SKIN, CLIENT_OPTIONS and CS_ITEM_ROWS, so those depend on it as well
+	// This hook also receives DAMAGE_SKIN, CS_ITEM_ROWS and the other Frija packets, so those depend on it as well
 	const WORD kCapOpcode = 0x7D01;
 	const size_t kPacketBufferOffset = 0x8; // CInPacket
 	const size_t kPacketLengthOffset = 0xC;
 	const size_t kPacketReadOffset = 0x14;
 
 	const double kOriginalCap = 199999.0;
-	const DWORD kOriginalCapAddress = 0x00B1CE28;
-	// The operands that read the cap for an attack of the player. The others are for damage the player takes, and for snipe,
-	// whose damage is the original cap minus a random number
-	const DWORD kCapOperands[] = {
-		0x007934EA, 0x007934F7, // CalcDamage::PDamage
-		0x00793788, 0x00793795, // Its part for skills
-		0x00794195, 0x007941A2, // CalcDamage::MDamage
-	};
 
-	// TMS113 __int64 _ftol(double)
-	const DWORD kFtol = 0x00A8BB34;
-	// The calls that turn the final damage into an integer
-	const DWORD kFtolCalls[] = {
-		0x007934FD, // CalcDamage::PDamage
-		0x007914FD, // Snipe
-		0x007941A8, // CalcDamage::MDamage
-		0x00794754, // Summon, physical
-		0x00794A2D, // Summon, magic
-		0x0096C8D4, // Aran, weaker with every monster
+	// The client addresses differ per version; the code below is shared. The operands
+	// that read the cap are for an attack of the player; the others are for damage the
+	// player takes, and for snipe, whose damage is the original cap minus a random number
+	struct CapAddresses {
+		DWORD dwOriginalCapAddress; // The double with the original cap
+		DWORD dwFtol; // __int64 _ftol(double)
+		DWORD dwCapOperands[6];
+		DWORD dwFtolCalls[6]; // The calls that turn the final damage into an integer
+		DWORD dwShadowDamage[2]; // Shadow partner repeats a part of the damage of the first half of the hits
+		BYTE shadowCode[18];
+		DWORD dwAranDamage; // In CUserLocal::TryDoingMeleeAttack
+		BYTE aranCode[10];
+		DWORD dwScaleDamage;
+		DWORD dwScaleCall;
+		DWORD dwRangeLimits[2];
+		DWORD dwFormat; // ZXString<char>::Format
+		DWORD dwFormatCall; // In CAnimationDisplayer::Effect_HP
+		DWORD dwProcessPacket; // CClientSocket::ProcessPacket
+		BYTE processPacket[10];
 	};
-
-	// Shadow partner repeats a part of the damage of the first half of the hits
-	const DWORD kShadowDamage[] = { 0x007931C9, 0x00793202 };
-	const BYTE kShadowCode[] = {
-		0x8B, 0x04, 0x01, // mov eax, [ecx + eax]
-		0x0F, 0xAF, 0xC2, // imul eax, edx
-		0x6A, 0x64, 0x99, 0x5F, 0xF7, 0xFF, // push 64h, cdq, pop edi, idiv edi
-		0x89, 0x45, 0xF8, 0xDB, 0x45, 0xF8, // mov [ebp - 8], eax, fild [ebp - 8]
+	const CapAddresses kAddresses113 = {
+		0x00B1CE28,
+		0x00A8BB34,
+		{ 0x007934EA, 0x007934F7, 0x00793788, 0x00793795, 0x00794195, 0x007941A2 },
+		{ 0x007934FD, 0x007914FD, 0x007941A8, 0x00794754, 0x00794A2D, 0x0096C8D4 },
+		{ 0x007931C9, 0x00793202 },
+		{ 0x8B, 0x04, 0x01, 0x0F, 0xAF, 0xC2, 0x6A, 0x64, 0x99, 0x5F, 0xF7, 0xFF, 0x89, 0x45, 0xF8, 0xDB, 0x45, 0xF8 },
+		0x0096C895,
+		{ 0xDB, 0x44, 0x81, 0x18, 0x8B, 0x85, 0xE8, 0xF5, 0xFF, 0xFF },
+		0x00766523,
+		0x00766527,
+		{ 0x0071F13F, 0x008D30AE },
+		0x004469F4,
+		0x004382DC,
+		0x0049D4C5,
+		{ 0xB8, 0xC8, 0xAD, 0xAA, 0x00, 0xE8, 0x4D, 0xD3, 0x5E, 0x00 },
 	};
-
-	// In CUserLocal::TryDoingMeleeAttack
-	const DWORD kAranDamage = 0x0096C895;
-	const BYTE kAranCode[] = {
-		0xDB, 0x44, 0x81, 0x18, // fild [ecx + eax * 4 + 18h]
-		0x8B, 0x85, 0xE8, 0xF5, 0xFF, 0xFF, // mov eax, [ebp - 0A18h]
+	const CapAddresses kAddresses121 = {
+		0x00CB2E20,
+		0x00C0E1E4,
+		{ 0x00868473, 0x00868480, 0x008686DD, 0x008686EA, 0x0086967B, 0x00869688 },
+		{ 0x00868486, 0x00865D34, 0x0086968E, 0x00869C5E, 0x00869F55, 0x00AB7668 },
+		{ 0x00867CBC, 0x00867CF5 },
+		{ 0x8B, 0x04, 0x01, 0x0F, 0xAF, 0xC2, 0x6A, 0x64, 0x99, 0x5F, 0xF7, 0xFF, 0x89, 0x45, 0xEC, 0xDB, 0x45, 0xEC },
+		0x00AB7629,
+		{ 0xDB, 0x44, 0x81, 0x18, 0x8B, 0x85, 0xBC, 0xF5, 0xFF, 0xFF },
+		0x0082297F,
+		0x00822983,
+		{ 0x007C61DF, 0x00A02946 },
+		0x00450072,
+		0x0043E4DC,
+		0x004B8037,
+		{ 0xB8, 0x38, 0x01, 0xC3, 0x00, 0xE8, 0xBB, 0x4D, 0x75, 0x00 },
 	};
+	// An unknown version uses the TMS113 addresses and fails every check below
+	const CapAddresses& Addresses() {
+		return ClientVersion::Get() == ClientVersion::Id::V121 ? kAddresses121 : kAddresses113;
+	}
 
 	// Some skills hit every monster with another percentage of the calculated damage: 3101005, 3201005, 3221001, 2221006 and
 	// 5121002. The factor is on the FPU stack and stays there for all 15 hits
-	const DWORD kScaleDamage = 0x00766523;
-	const DWORD kScaleCall = 0x00766527;
 	const BYTE kScaleCode[] = {
 		0xDB, 0x06, // fild [esi]
 		0xD8, 0xC9, // fmul st(1)
 	};
 
 	// The highest attack in the stat window and its detail window
-	const DWORD kRangeLimits[] = { 0x0071F13F, 0x008D30AE };
 	const BYTE kRangeOpcodes[] = { 0xB9, 0xB8 }; // mov ecx, mov eax
 
-	// TMS113 ZXString<char> *__cdecl ZXString<char>::Format(ZXString<char> *this, const char *sFormat, ...)
-	const DWORD kFormat = 0x004469F4;
-	const DWORD kFormatCall = 0x004382DC; // CAnimationDisplayer::Effect_HP
-	static auto ZXString__Format = reinterpret_cast<void*(__cdecl*)(void* pString, const char* sFormat, ...)>(kFormat);
-
-	const DWORD kProcessPacket = 0x0049D4C5;
+	// ZXString<char>::Format(ZXString<char> *this, const char *sFormat, ...), set in Hook()
+	static auto ZXString__Format = reinterpret_cast<void*(__cdecl*)(void* pString, const char* sFormat, ...)>(nullptr);
 
 	static double dCap = kOriginalCap; // Read by the code of the client
 	static __int64 nServerCap = 0; // 0 until the server announces it. Codes are only used after that
@@ -167,6 +183,16 @@ namespace {
 		}
 	}
 
+	// The same hook for TMS121, whose frame lays the number of monsters 0x2C deeper
+	__declspec(naked) void AranDamage_Hook121() {
+		__asm {
+			push dword ptr [ecx + eax * 4 + 0x18]
+			call DecodeToDouble
+			mov eax, dword ptr [ebp - 0xA44] // Number of monsters, replaced by the call
+			ret
+		}
+	}
+
 	// The damage is on the stack. The factor must stay in st(0), the client uses it again for the next hit
 	__declspec(naked) void ScaleDamage_Hook() {
 		__asm {
@@ -212,7 +238,7 @@ namespace {
 		dCap = (double)nCap;
 		const int nLimit = nCap > INT_MAX ? INT_MAX : (int)nCap;
 		bool bWritten = true;
-		for (DWORD dwAddress : kRangeLimits) {
+		for (DWORD dwAddress : Addresses().dwRangeLimits) {
 			bWritten &= WriteMemory(dwAddress + 1, &nLimit, sizeof(nLimit));
 		}
 		return bWritten;
@@ -231,7 +257,7 @@ namespace {
 			nOpcode = *(const WORD*)pData;
 			pData += sizeof(WORD);
 			ErrorLog::OnReceive(nOpcode, dwSize);
-			// The packets of Frija-v113 that the client doesn't know. One that is too short goes to the client, which ignores it
+			// The packets of Frija that the client doesn't know. One that is too short goes to the client, which ignores it
 			if (nOpcode == kCapOpcode && dwSize >= sizeof(__int64)) {
 				const __int64 nCap = *(const __int64*)pData;
 				if (nCap > 0 && nCap <= kMaxCap) {
@@ -244,10 +270,6 @@ namespace {
 			}
 			if (nOpcode == DamageSkin::kOpcode && dwSize >= DamageSkin::kSize) {
 				DamageSkin::OnPacket(pData);
-				return;
-			}
-			if (nOpcode == ServerOptions::kOpcode && dwSize >= ServerOptions::kSize) {
-				ServerOptions::OnPacket(pData);
 				return;
 			}
 			if (nOpcode == CashShop::kOpcode && dwSize >= CashShop::kSize) {
@@ -269,37 +291,37 @@ namespace {
 
 	// Nothing is changed unless all code is where it should be
 	bool CheckClient() {
-		const BYTE processPacket[] = { 0xB8, 0xC8, 0xAD, 0xAA, 0x00, 0xE8, 0x4D, 0xD3, 0x5E, 0x00 };
-		if (memcmp((const void*)kProcessPacket, processPacket, sizeof(processPacket)) != 0 || !IsCallTo(kFormatCall, kFormat)) {
+		const CapAddresses& a = Addresses();
+		if (memcmp((const void*)a.dwProcessPacket, a.processPacket, sizeof(a.processPacket)) != 0 || !IsCallTo(a.dwFormatCall, a.dwFormat)) {
 			return false;
 		}
-		for (DWORD dwAddress : kCapOperands) {
+		for (DWORD dwAddress : a.dwCapOperands) {
 			// fcom or fld
 			const BYTE opcode = *(const BYTE*)dwAddress;
 			const BYTE mode = *(const BYTE*)(dwAddress + 1);
-			if (!(opcode == 0xDC && mode == 0x15 || opcode == 0xDD && mode == 0x05) || *(const DWORD*)(dwAddress + 2) != kOriginalCapAddress) {
+			if (!(opcode == 0xDC && mode == 0x15 || opcode == 0xDD && mode == 0x05) || *(const DWORD*)(dwAddress + 2) != a.dwOriginalCapAddress) {
 				return false;
 			}
 		}
-		for (DWORD dwCall : kFtolCalls) {
-			if (!IsCallTo(dwCall, kFtol)) {
+		for (DWORD dwCall : a.dwFtolCalls) {
+			if (!IsCallTo(dwCall, a.dwFtol)) {
 				return false;
 			}
 		}
-		for (DWORD dwAddress : kShadowDamage) {
-			if (memcmp((const void*)dwAddress, kShadowCode, sizeof(kShadowCode)) != 0) {
+		for (DWORD dwAddress : a.dwShadowDamage) {
+			if (memcmp((const void*)dwAddress, a.shadowCode, sizeof(a.shadowCode)) != 0) {
 				return false;
 			}
 		}
-		if (memcmp((const void*)kScaleDamage, kScaleCode, sizeof(kScaleCode)) != 0 || !IsCallTo(kScaleCall, kFtol)) {
+		if (memcmp((const void*)a.dwScaleDamage, kScaleCode, sizeof(kScaleCode)) != 0 || !IsCallTo(a.dwScaleCall, a.dwFtol)) {
 			return false;
 		}
-		for (size_t i = 0; i < _countof(kRangeLimits); i++) {
-			if (*(const BYTE*)kRangeLimits[i] != kRangeOpcodes[i] || *(const int*)(kRangeLimits[i] + 1) != (int)kOriginalCap) {
+		for (size_t i = 0; i < _countof(a.dwRangeLimits); i++) {
+			if (*(const BYTE*)a.dwRangeLimits[i] != kRangeOpcodes[i] || *(const int*)(a.dwRangeLimits[i] + 1) != (int)kOriginalCap) {
 				return false;
 			}
 		}
-		return memcmp((const void*)kAranDamage, kAranCode, sizeof(kAranCode)) == 0 && *(const double*)kOriginalCapAddress == kOriginalCap;
+		return memcmp((const void*)a.dwAranDamage, a.aranCode, sizeof(a.aranCode)) == 0 && *(const double*)a.dwOriginalCapAddress == kOriginalCap;
 	}
 }
 
@@ -309,11 +331,13 @@ namespace DamageCap {
 			DEBUG(L"Unable to match the damage functions of the client");
 			return false;
 		}
+		const CapAddresses& a = Addresses();
+		ZXString__Format = reinterpret_cast<void*(__cdecl*)(void* pString, const char* sFormat, ...)>(a.dwFormat);
 		// The code that reads the damage comes first, so that a failure never leaves a code that nobody understands
-		SADDR(&_CClientSocket__ProcessPacket, kProcessPacket);
-		bool bWritten = WriteCall(kFormatCall, Format_Hook);
-		for (DWORD dwAddress : kShadowDamage) {
-			BYTE code[sizeof(kShadowCode)] = {
+		SADDR(&_CClientSocket__ProcessPacket, a.dwProcessPacket);
+		bool bWritten = WriteCall(a.dwFormatCall, Format_Hook);
+		for (DWORD dwAddress : a.dwShadowDamage) {
+			BYTE code[sizeof(a.shadowCode)] = {
 				0xFF, 0x34, 0x01, // push [ecx + eax]
 				0xE8, 0, 0, 0, 0, // call ShadowDamage_Hook
 				0x6A, 0x64, 0x5F, // push 64h, pop edi
@@ -322,21 +346,22 @@ namespace DamageCap {
 			*(DWORD*)(code + 4) = (DWORD)ShadowDamage_Hook - (dwAddress + 8);
 			bWritten &= WriteMemory(dwAddress, code, sizeof(code));
 		}
-		BYTE aran[sizeof(kAranCode)] = { 0xE8, 0, 0, 0, 0, 0x90, 0x90, 0x90, 0x90, 0x90 };
-		*(DWORD*)(aran + 1) = (DWORD)AranDamage_Hook - (kAranDamage + 5);
-		bWritten &= WriteMemory(kAranDamage, aran, sizeof(aran));
+		BYTE aran[sizeof(a.aranCode)] = { 0xE8, 0, 0, 0, 0, 0x90, 0x90, 0x90, 0x90, 0x90 };
+		void* pAranHook = ClientVersion::Get() == ClientVersion::Id::V121 ? (void*)AranDamage_Hook121 : (void*)AranDamage_Hook;
+		*(DWORD*)(aran + 1) = (DWORD)pAranHook - (a.dwAranDamage + 5);
+		bWritten &= WriteMemory(a.dwAranDamage, aran, sizeof(aran));
 		BYTE scale[] = {
 			0xFF, 0x36, // push [esi]
 			0xE8, 0, 0, 0, 0, // call ScaleDamage_Hook
 			0x90, 0x90,
 		};
-		*(DWORD*)(scale + 3) = (DWORD)ScaleDamage_Hook - (kScaleDamage + 7);
-		bWritten &= WriteMemory(kScaleDamage, scale, sizeof(scale));
-		for (DWORD dwCall : kFtolCalls) {
+		*(DWORD*)(scale + 3) = (DWORD)ScaleDamage_Hook - (a.dwScaleDamage + 7);
+		bWritten &= WriteMemory(a.dwScaleDamage, scale, sizeof(scale));
+		for (DWORD dwCall : a.dwFtolCalls) {
 			bWritten &= WriteCall(dwCall, Ftol_Hook);
 		}
 		const DWORD dwCap = (DWORD)&dCap;
-		for (DWORD dwAddress : kCapOperands) {
+		for (DWORD dwAddress : a.dwCapOperands) {
 			bWritten &= WriteMemory(dwAddress + 2, &dwCap, sizeof(dwCap));
 		}
 		// Without an announcement damage is a plain number, so it can't be higher than the client can hold

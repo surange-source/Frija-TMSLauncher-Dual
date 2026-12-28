@@ -4,8 +4,6 @@
 #include "ErrorLog.h"
 #include "Network.h"
 
-#include "Resources/AOBList.h"
-
 #pragma comment(lib, "ws2_32.lib")
 
 namespace {

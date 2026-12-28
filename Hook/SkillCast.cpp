@@ -1,40 +1,69 @@
 #include "pch.h"
 #include "SkillCast.h"
+#include "Resources/ClientVersion.h"
 #include "ResMan.h"
 
 #include <unordered_map>
 
 namespace {
 	// CUserLocal::DoActiveSkill decides by the id of the skill what it does, and does nothing for an unknown one.
-	// These are the places in it where the known skills go
-	const DWORD kMeleeAttack = 0x00988388;
-	const DWORD kShootAttack = 0x009883E0;
-	const DWORD kMagicAttack = 0x0098802C;
-	const DWORD kBuff = 0x009883B6;
-	const DWORD kPartyBuff = 0x009883CA;
-	const DWORD kDebuff = 0x00987E6A;
-	const DWORD kSummon = 0x00987EAC;
-
-	// The result of a known skill: cmp dword ptr [ebp+8], 0; jne kUsed. Then follows the end for a skill that wasn't used
-	const DWORD kResult = 0x00987059;
-	const BYTE kResultCode[] = { 0x83, 0x7D, 0x08, 0x00, 0x0F, 0x85, 0xC3, 0x13, 0x00, 0x00 };
-	const DWORD kUsed = 0x00988426;
-	// The end: mov esi, [ebp-1Ch]; mov ecx, [ebp-3Ch]. An unknown skill jumps here
-	const DWORD kNotUsed = 0x00987063;
-	const BYTE kNotUsedCode[] = { 0x8B, 0x75, 0xE4, 0x8B, 0x4D, 0xC4 };
-	const DWORD kNotUsedNext = 0x00987069;
-
-	// These jump to the end because a known skill can't be used now, so they must not look like an unknown one
-	const struct {
+	// These are the places in it where the known skills go. On TMS121 they are the push sequences before the
+	// DoActiveSkill_* helper calls; the buff and party buff go through the same StatChange call there.
+	struct FailedJump {
 		DWORD dwAddress;
 		size_t nOpcode;
 		BYTE opcode[2];
-	} kFailedJumps[] = {
+	};
+	struct SkillCastAddresses {
+		DWORD dwMeleeAttack;
+		DWORD dwShootAttack;
+		DWORD dwMagicAttack;
+		DWORD dwBuff;
+		DWORD dwPartyBuff;
+		DWORD dwDebuff;
+		DWORD dwSummon;
+		DWORD dwResult;
+		BYTE resultCode[10];
+		DWORD dwUsed;
+		DWORD dwNotUsed;
+		BYTE notUsedCode[6];
+		DWORD dwNotUsedNext;
+		const FailedJump* failedJumps;
+		size_t nFailedJumps;
+	};
+	// The result of a known skill: cmp dword ptr [ebp+8], 0; jne kUsed. Then follows the end for a skill that wasn't used.
+	// The end reloads esi and ecx from the frame. An unknown skill jumps here.
+	// These failed jumps go to the end because a known skill can't be used now, so they must not look like an unknown one.
+	const FailedJump kFailedJumps113[] = {
 		{ 0x00987A4E, 2, { 0x0F, 0x84 } },
 		{ 0x00987F75, 2, { 0x0F, 0x8F } },
 		{ 0x0098829D, 2, { 0x0F, 0x8F } },
 		{ 0x00988319, 1, { 0xE9 } },
 	};
+	// The short jg at 0x00ADB82F also goes to the end, but its rel8 cannot reach the trampoline; a known skill
+	// that fails there lands in Unknown_Hook and is dispatched again after the check, which is harmless.
+	const FailedJump kFailedJumps121[] = {
+		{ 0x00ADBC30, 1, { 0xE9 } },
+		{ 0x00ADBD98, 1, { 0xE9 } },
+		{ 0x00ADC0AA, 2, { 0x0F, 0x84 } },
+		{ 0x00ADC0D2, 2, { 0x0F, 0x8F } },
+	};
+	const SkillCastAddresses kSkillCast113 = {
+		0x00988388, 0x009883E0, 0x0098802C, 0x009883B6, 0x009883CA, 0x00987E6A, 0x00987EAC,
+		0x00987059, { 0x83, 0x7D, 0x08, 0x00, 0x0F, 0x85, 0xC3, 0x13, 0x00, 0x00 }, 0x00988426,
+		0x00987063, { 0x8B, 0x75, 0xE4, 0x8B, 0x4D, 0xC4 }, 0x00987069,
+		kFailedJumps113, _countof(kFailedJumps113),
+	};
+	const SkillCastAddresses kSkillCast121 = {
+		0x00ADBDFE, 0x00ADBEE2, 0x00ADBE11, 0x00ADB831, 0x00ADB831, 0x00ADB42D, 0x00ADC04A,
+		0x00ADB844, { 0x83, 0x7D, 0x08, 0x00, 0x0F, 0x85, 0x04, 0x09, 0x00, 0x00 }, 0x00ADC152,
+		0x00ADB84E, { 0x8B, 0x75, 0xE4, 0x8B, 0x4D, 0xB8 }, 0x00ADB854,
+		kFailedJumps121, _countof(kFailedJumps121),
+	};
+	// An unknown version uses the TMS113 addresses and fails every check below
+	const SkillCastAddresses& Addresses() {
+		return ClientVersion::Get() == ClientVersion::Id::V121 ? kSkillCast121 : kSkillCast113;
+	}
 
 	// info/type of the newer clients. The names come from what the client does with the skills that both have
 	enum SkillType {
@@ -82,36 +111,63 @@ namespace {
 		}
 		switch (it->second) {
 		case Kind::Attack:
-			return IsRangedWeapon(nWeaponType) ? kShootAttack : kMeleeAttack;
+			return IsRangedWeapon(nWeaponType) ? Addresses().dwShootAttack : Addresses().dwMeleeAttack;
 		case Kind::MagicAttack:
-			return kMagicAttack;
+			return Addresses().dwMagicAttack;
 		case Kind::Buff:
-			return kBuff;
+			return Addresses().dwBuff;
 		case Kind::PartyBuff:
-			return kPartyBuff;
+			return Addresses().dwPartyBuff;
 		case Kind::Debuff:
-			return kDebuff;
+			return Addresses().dwDebuff;
 		case Kind::Summon:
-			return kSummon;
+			return Addresses().dwSummon;
 		}
 		return 0;
 	}
+
+	const DWORD kUsedAsm113 = 0x00988426;
+	const DWORD kUsedAsm121 = 0x00ADC152;
+	const DWORD kNotUsedNextAsm113 = 0x00987069;
+	const DWORD kNotUsedNextAsm121 = 0x00ADB854;
 
 	__declspec(naked) void NotUsed() {
 		__asm {
 			mov esi, [ebp - 0x1C]
 			mov ecx, [ebp - 0x3C]
-			jmp kNotUsedNext
+			jmp kNotUsedNextAsm113
 		}
+	}
+
+	__declspec(naked) void NotUsed121() {
+		__asm {
+			mov esi, [ebp - 0x1C]
+			mov ecx, [ebp - 0x48]
+			jmp kNotUsedNextAsm121
+		}
+	}
+
+	void* NotUsedTarget() {
+		return ClientVersion::Get() == ClientVersion::Id::V121 ? (void*)NotUsed121 : (void*)NotUsed;
 	}
 
 	__declspec(naked) void Result_Hook() {
 		__asm {
 			cmp dword ptr [ebp + 8], 0
 			je notUsed
-			jmp kUsed
+			jmp kUsedAsm113
 		notUsed:
 			jmp NotUsed
+		}
+	}
+
+	__declspec(naked) void Result_Hook121() {
+		__asm {
+			cmp dword ptr [ebp + 8], 0
+			je notUsed121
+			jmp kUsedAsm121
+		notUsed121:
+			jmp NotUsed121
 		}
 	}
 
@@ -127,6 +183,20 @@ namespace {
 			jmp eax
 		notUsed:
 			jmp NotUsed
+		}
+	}
+
+	__declspec(naked) void Unknown_Hook121() {
+		__asm {
+			push dword ptr [ebp - 0x18]
+			push esi
+			call FindTarget
+			add esp, 8
+			test eax, eax
+			je notUsed121
+			jmp eax
+		notUsed121:
+			jmp NotUsed121
 		}
 	}
 
@@ -150,31 +220,46 @@ namespace {
 
 	// Nothing is changed unless everything is where it should be
 	bool CheckClient() {
-		const struct {
+		const SkillCastAddresses& a = Addresses();
+		struct TargetCheck {
 			DWORD dwAddress;
 			BYTE code[6];
-		} targets[] = {
-			{ kMeleeAttack, { 0xFF, 0x75, 0xEC, 0x8B, 0xCB, 0xFF } }, // push [ebp-14h]; mov ecx, ebx; push [ebp-10h]
-			{ kShootAttack, { 0xFF, 0x75, 0xEC, 0x8B, 0xCB, 0xFF } },
-			{ kMagicAttack, { 0xFF, 0x75, 0xEC, 0x8B, 0xCB, 0xFF } },
-			{ kSummon, { 0xFF, 0x75, 0xEC, 0x8B, 0xCB, 0xFF } },
-			{ kBuff, { 0xFF, 0x75, 0xE8, 0x8B, 0x4D, 0xF0 } }, // push [ebp-18h]; mov ecx, [ebp-10h]
-			{ kPartyBuff, { 0xFF, 0x75, 0xE8, 0x8B, 0x4D, 0xF0 } },
-			{ kDebuff, { 0x6A, 0x04, 0xE9, 0xD8, 0xF1, 0xFF } }, // push 4
 		};
-		for (const auto& target : targets) {
-			if (memcmp((const void*)target.dwAddress, target.code, sizeof(target.code)) != 0) {
+		const TargetCheck targets113[] = {
+			{ a.dwMeleeAttack, { 0xFF, 0x75, 0xEC, 0x8B, 0xCB, 0xFF } }, // push [ebp-14h]; mov ecx, ebx; push [ebp-10h]
+			{ a.dwShootAttack, { 0xFF, 0x75, 0xEC, 0x8B, 0xCB, 0xFF } },
+			{ a.dwMagicAttack, { 0xFF, 0x75, 0xEC, 0x8B, 0xCB, 0xFF } },
+			{ a.dwSummon, { 0xFF, 0x75, 0xEC, 0x8B, 0xCB, 0xFF } },
+			{ a.dwBuff, { 0xFF, 0x75, 0xE8, 0x8B, 0x4D, 0xF0 } }, // push [ebp-18h]; mov ecx, [ebp-10h]
+			{ a.dwPartyBuff, { 0xFF, 0x75, 0xE8, 0x8B, 0x4D, 0xF0 } },
+			{ a.dwDebuff, { 0x6A, 0x04, 0xE9, 0xD8, 0xF1, 0xFF } }, // push 4
+		};
+		const TargetCheck targets121[] = {
+			{ a.dwMeleeAttack, { 0xFF, 0x75, 0xE8, 0x8B, 0x4D, 0xF0 } }, // push [ebp-18h]; mov ecx, [ebp-10h]
+			{ a.dwShootAttack, { 0xFF, 0x75, 0xE8, 0x8B, 0x4D, 0xF0 } },
+			{ a.dwMagicAttack, { 0xFF, 0x75, 0xE8, 0x8B, 0x4D, 0xF0 } },
+			{ a.dwSummon, { 0xFF, 0x75, 0xE8, 0x8B, 0x4D, 0xF0 } },
+			{ a.dwBuff, { 0x6A, 0x01, 0xFF, 0x75, 0xE8, 0x8B } }, // push 1; push [ebp-18h]; mov ecx, ...
+			{ a.dwPartyBuff, { 0x6A, 0x01, 0xFF, 0x75, 0xE8, 0x8B } },
+			{ a.dwDebuff, { 0x6A, 0x04, 0xE9, 0xFF, 0x03, 0x00 } }, // push 4; jmp StatChange
+		};
+		const bool bIs121 = ClientVersion::Get() == ClientVersion::Id::V121;
+		const TargetCheck* targets = bIs121 ? targets121 : targets113;
+		const size_t nTargets = bIs121 ? _countof(targets121) : _countof(targets113);
+		for (size_t i = 0; i < nTargets; i++) {
+			if (memcmp((const void*)targets[i].dwAddress, targets[i].code, sizeof(targets[i].code)) != 0) {
 				return false;
 			}
 		}
-		for (const auto& jump : kFailedJumps) {
+		for (size_t i = 0; i < a.nFailedJumps; i++) {
+			const FailedJump& jump = a.failedJumps[i];
 			const DWORD dwOffset = jump.dwAddress + jump.nOpcode;
-			if (memcmp((const void*)jump.dwAddress, jump.opcode, jump.nOpcode) != 0 || *(const DWORD*)dwOffset != kNotUsed - (dwOffset + 4)) {
+			if (memcmp((const void*)jump.dwAddress, jump.opcode, jump.nOpcode) != 0 || *(const DWORD*)dwOffset != a.dwNotUsed - (dwOffset + 4)) {
 				return false;
 			}
 		}
-		return memcmp((const void*)kResult, kResultCode, sizeof(kResultCode)) == 0 &&
-			memcmp((const void*)kNotUsed, kNotUsedCode, sizeof(kNotUsedCode)) == 0;
+		return memcmp((const void*)a.dwResult, a.resultCode, sizeof(a.resultCode)) == 0 &&
+			memcmp((const void*)a.dwNotUsed, a.notUsedCode, sizeof(a.notUsedCode)) == 0;
 	}
 }
 
@@ -184,14 +269,17 @@ namespace SkillCast {
 			DEBUG(L"Unable to match the use of skills");
 			return false;
 		}
+		const SkillCastAddresses& a = Addresses();
+		const bool bIs121 = ClientVersion::Get() == ClientVersion::Id::V121;
 		// The unknown skills last: the others must not go there by then
-		bool ok = WriteJump(kResult, Result_Hook, sizeof(kResultCode));
-		for (const auto& jump : kFailedJumps) {
+		bool ok = WriteJump(a.dwResult, bIs121 ? (void*)Result_Hook121 : (void*)Result_Hook, sizeof(a.resultCode));
+		for (size_t i = 0; i < a.nFailedJumps; i++) {
+			const FailedJump& jump = a.failedJumps[i];
 			const DWORD dwOffset = jump.dwAddress + jump.nOpcode;
-			const DWORD dwDistance = (DWORD)NotUsed - (dwOffset + 4);
+			const DWORD dwDistance = (DWORD)NotUsedTarget() - (dwOffset + 4);
 			ok = ok && Write(dwOffset, &dwDistance, sizeof(dwDistance));
 		}
-		return ok && WriteJump(kNotUsed, Unknown_Hook, sizeof(kNotUsedCode));
+		return ok && WriteJump(a.dwNotUsed, bIs121 ? (void*)Unknown_Hook121 : (void*)Unknown_Hook, sizeof(a.notUsedCode));
 	}
 
 	void Add(int nSkillID, IWzProperty* pSkill) {

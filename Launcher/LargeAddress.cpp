@@ -2,9 +2,18 @@
 #include <cstddef>
 
 namespace {
-	// Build time in the header of TMS113. The packer of other versions may refuse a changed file
-	const DWORD kTimeDateStamp = 0x4BDA85E1;
+	// Build times in the header of TMS113 and TMS121. Both accept the changed file; other versions stay untouched
+	const DWORD kTimeDateStamps[] = { 0x4BDA85E1, 0x4C8FD4B5 };
 	const wchar_t* const kBackupSuffix = L".2gb.bak";
+
+	bool IsKnownTimeDateStamp(DWORD timeDateStamp) {
+		for (DWORD known : kTimeDateStamps) {
+			if (timeDateStamp == known) {
+				return true;
+			}
+		}
+		return false;
+	}
 
 	bool ReadAt(HANDLE hFile, LONG offset, void* pData, DWORD size) {
 		DWORD done = 0;
@@ -18,7 +27,7 @@ namespace {
 			&& WriteFile(hFile, pData, size, &done, NULL) && done == size;
 	}
 
-	// Find the header of a TMS113 client
+	// Find the header of a TMS113 or TMS121 client
 	bool ReadHeader(HANDLE hFile, LONG& offset, IMAGE_NT_HEADERS32& nt) {
 		IMAGE_DOS_HEADER dos;
 		if (!ReadAt(hFile, 0, &dos, sizeof(dos)) || dos.e_magic != IMAGE_DOS_SIGNATURE || dos.e_lfanew <= 0) {
@@ -28,7 +37,7 @@ namespace {
 		return ReadAt(hFile, offset, &nt, sizeof(nt))
 			&& nt.Signature == IMAGE_NT_SIGNATURE
 			&& nt.FileHeader.Machine == IMAGE_FILE_MACHINE_I386
-			&& nt.FileHeader.TimeDateStamp == kTimeDateStamp;
+			&& IsKnownTimeDateStamp(nt.FileHeader.TimeDateStamp);
 	}
 
 	bool HasFlag(const IMAGE_NT_HEADERS32& nt) {

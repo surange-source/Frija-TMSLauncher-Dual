@@ -70,13 +70,31 @@ namespace {
 		port = static_cast<unsigned short>(value);
 		return true;
 	}
+
+	bool ParseBool(const std::string& str, bool& value) {
+		const bool isTrue = _stricmp(str.c_str(), "true") == 0;
+		if (!isTrue && _stricmp(str.c_str(), "false") != 0) {
+			return false;
+		}
+		value = isTrue;
+		return true;
+	}
 }
 
 namespace Config {
 	// Default values, used when Hook.ini or the key is missing
 	std::string ServerAddr = "127.0.0.1";
 	unsigned short LoginServerPort = 8484;
-	std::string WindowTitle = "Frija-v113";
+	std::string WindowTitle = "Frija-v121";
+	bool IsDoubleJump = true;
+	bool IsNoMeleeSwing = true;
+	bool IsNoActionLock = false;
+	bool IsPrimaryStatOnly = true;
+	bool IsSameSexMarriage = true;
+	bool IsNoSkillJobLimit = true;
+	bool IsNoCashGenderLimit = true;
+	bool IsAutoSkill = true;
+	bool IsSpiritClawNoConsume = true;
 
 	bool Load() {
 		std::string content;
@@ -117,6 +135,51 @@ namespace Config {
 			}
 			else if (_stricmp(key.c_str(), "WindowTitle") == 0) {
 				WindowTitle = Utf8ToAnsi(value);
+			}
+			else if (_stricmp(key.c_str(), "DoubleJump") == 0) {
+				if (!ParseBool(value, IsDoubleJump)) {
+					DEBUG(L"Invalid DoubleJump in Hook.ini");
+				}
+			}
+			else if (_stricmp(key.c_str(), "NoMeleeSwing") == 0) {
+				if (!ParseBool(value, IsNoMeleeSwing)) {
+					DEBUG(L"Invalid NoMeleeSwing in Hook.ini");
+				}
+			}
+			else if (_stricmp(key.c_str(), "NoActionLock") == 0) {
+				if (!ParseBool(value, IsNoActionLock)) {
+					DEBUG(L"Invalid NoActionLock in Hook.ini");
+				}
+			}
+			else if (_stricmp(key.c_str(), "PrimaryStatOnly") == 0) {
+				if (!ParseBool(value, IsPrimaryStatOnly)) {
+					DEBUG(L"Invalid PrimaryStatOnly in Hook.ini");
+				}
+			}
+			else if (_stricmp(key.c_str(), "SameSexMarriage") == 0) {
+				if (!ParseBool(value, IsSameSexMarriage)) {
+					DEBUG(L"Invalid SameSexMarriage in Hook.ini");
+				}
+			}
+			else if (_stricmp(key.c_str(), "NoSkillJobLimit") == 0) {
+				if (!ParseBool(value, IsNoSkillJobLimit)) {
+					DEBUG(L"Invalid NoSkillJobLimit in Hook.ini");
+				}
+			}
+			else if (_stricmp(key.c_str(), "NoCashGenderLimit") == 0) {
+				if (!ParseBool(value, IsNoCashGenderLimit)) {
+					DEBUG(L"Invalid NoCashGenderLimit in Hook.ini");
+				}
+			}
+			else if (_stricmp(key.c_str(), "AutoSkill") == 0) {
+				if (!ParseBool(value, IsAutoSkill)) {
+					DEBUG(L"Invalid AutoSkill in Hook.ini");
+				}
+			}
+			else if (_stricmp(key.c_str(), "SpiritClawNoConsume") == 0) {
+				if (!ParseBool(value, IsSpiritClawNoConsume)) {
+					DEBUG(L"Invalid SpiritClawNoConsume in Hook.ini");
+				}
 			}
 		}
 		return true;

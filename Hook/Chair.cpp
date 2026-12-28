@@ -2,6 +2,7 @@
 #include "Chair.h"
 #include "ItemPath.h"
 #include "ResMan.h"
+#include "Resources/ClientVersion.h"
 
 #include <unordered_map>
 
@@ -15,11 +16,38 @@ namespace {
 
 	const int kSitAction = 39;
 
-	const size_t kAvatarOffset = 0x88; // CUser, its CAvatar
-	const size_t kDelayedLoadOffset = 0x390; // CUser, the character is still loading and the chair is set again later
-	const size_t kRidingVehicleOffset = 0x2E4; // CAvatar
-	const size_t kBodyOriginOffset = 0xE0C; // CAvatar, the IWzVector2D that the body and the layers without pos hang on
-	const size_t kFlipLayerOffset = 0xE28; // CAvatar, the layer whose flip tells the direction
+	const size_t kAvatarOffset = 0x88; // CUser, its CAvatar, in both versions
+
+	// The client addresses and CAvatar/CUser offsets differ per version; the code below is shared
+	struct ChairAddresses {
+		size_t nDelayedLoadOffset; // CUser, the character is still loading and the chair is set again later
+		size_t nRidingVehicleOffset; // CAvatar
+		size_t nBodyOriginOffset; // CAvatar, the IWzVector2D that the body and the layers without pos hang on
+		size_t nFlipLayerOffset; // CAvatar, the layer whose flip tells the direction
+		DWORD dwSetActivePortableChair;
+		DWORD dwSetRidingVehicle;
+		DWORD dwUpdate;
+		DWORD dwDestructor;
+		DWORD dwLoadTamingMobAction;
+		DWORD dwLoadTamingMobActionPart;
+		DWORD dwMountKind; // In get_equip_data_path, the switch over the kinds above 180. eax is id / 10000, nItemID is at [ebp+0Ch]
+		DWORD dwMountKindNext; // The je of the first case (TMS113), at the switch head (TMS121)
+		DWORD dwTamingMobPath; // "TamingMob/", used for 191 and 193
+	};
+	const ChairAddresses kChair113 = {
+		0x390, 0x2E4, 0xE0C, 0xE28,
+		0x009567FC, 0x00458155, 0x004535BF, 0x00451492, 0x00413EC9, 0x00414003,
+		0x00604588, 0x00604590, 0x006045EA,
+	};
+	const ChairAddresses kChair121 = {
+		0x43C, 0x378, 0x15D8, 0x15F4,
+		0x00A9AEB0, 0x00462BBB, 0x0045E435, 0x0045BEBC, 0x004161F2, 0x00416477,
+		0x00676C2D, 0x00676C34, 0x00676C7F,
+	};
+	// An unknown version uses the TMS113 addresses and fails every check below
+	const ChairAddresses& Addresses() {
+		return ClientVersion::Get() == ClientVersion::Id::V121 ? kChair121 : kChair113;
+	}
 
 	// TMS113 void __thiscall CUser::SetActivePortableChair(CUser *this, long nItemID), for the player and the others
 	static void(__thiscall* _CUser__SetActivePortableChair)(void* ecx, int nItemID) = nullptr;
@@ -29,17 +57,15 @@ namespace {
 	static void(__thiscall* _CAvatar__Update)(void* ecx) = nullptr;
 	// TMS113 void __thiscall CAvatar::~CAvatar(CAvatar *this)
 	static void(__thiscall* _CAvatar__Destructor)(void* ecx) = nullptr;
+	// void __thiscall CUser::SetActivePortableChair(CUser *this, long nItemID), for the player and the others, and the other
+	// hooks above (their function pointers are set in Hook() from Addresses())
 	// TMS113 int __stdcall CActionMan::LoadTamingMobAction(long nVehicleID, long nAction, long *anEquips, ZArray<...> *aFrames, int bTired),
 	// which turns every action of a kind 193 mount into one it has
 	static int(__stdcall* _LoadTamingMobAction)(int nVehicleID, int nAction, int* anEquips, void* aFrames, int bTired) = nullptr;
-	// TMS113 void __cdecl load_tamingmob_action(long nAction, long nVehicleID, long nPartID, ZArray<...> *aFrames)
-	const DWORD kLoadTamingMobActionPart = 0x00414003;
-	static auto load_tamingmob_action = reinterpret_cast<void(__cdecl*)(int nAction, int nVehicleID, int nPartID, void* aFrames)>(kLoadTamingMobActionPart);
-
-	// In get_equip_data_path, the switch over the kinds above 180. eax is id / 10000, nItemID is at [ebp+0Ch]
-	const DWORD kMountKind = 0x00604588;
-	const DWORD kMountKindNext = 0x00604590; // je of the first case, after mov ecx, eax; sub ecx, 0B4h
-	const DWORD kTamingMobPath = 0x006045EA; // "TamingMob/", used for 191 and 193
+	// TMS121 void __thiscall CActionMan::LoadTamingMobAction(CActionMan *this, long nVehicleID, long nAction, long *anEquips, int bTired, ZArray<...> &aFrames)
+	static void(__thiscall* _LoadTamingMobAction121)(void* ecx, int nVehicleID, int nAction, int* anEquips, int bTired, void* aFrames) = nullptr;
+	// void __cdecl load_tamingmob_action(long nAction, long nVehicleID, long nPartID, ZArray<...> *aFrames), set in Hook()
+	static void(__cdecl* load_tamingmob_action)(int nAction, int nVehicleID, int nPartID, void* aFrames) = nullptr;
 
 	struct ChairData {
 		int nX = 0; // info/bodyRelMove, for the character facing left
@@ -64,7 +90,7 @@ namespace {
 	}
 
 	bool IsRiding(void* pAvatar) {
-		const int nKind = Field<int>(pAvatar, kRidingVehicleOffset) / 10000;
+		const int nKind = Field<int>(pAvatar, Addresses().nRidingVehicleOffset) / 10000;
 		return nKind == 190 || nKind == 193;
 	}
 
@@ -141,8 +167,8 @@ namespace {
 
 	// The offset is relative to where the client keeps the body when not riding, which is (0, 0)
 	void MoveBody(void* pAvatar, int nX, int nY) {
-		IWzVector2D* pOrigin = Field<IWzVector2D*>(pAvatar, kBodyOriginOffset);
-		IWzGr2DLayer* pLayer = Field<IWzGr2DLayer*>(pAvatar, kFlipLayerOffset);
+		IWzVector2D* pOrigin = Field<IWzVector2D*>(pAvatar, Addresses().nBodyOriginOffset);
+		IWzGr2DLayer* pLayer = Field<IWzGr2DLayer*>(pAvatar, Addresses().nFlipLayerOffset);
 		int nFlip = 0;
 		if (pOrigin == nullptr || pLayer == nullptr || FAILED(pLayer->get_flip(&nFlip))) {
 			return;
@@ -153,7 +179,7 @@ namespace {
 	void __fastcall CUser__SetActivePortableChair_Hook(void* ecx, void* edx, int nItemID) {
 		_CUser__SetActivePortableChair(ecx, nItemID);
 		// The client does nothing then either, and sets the chair again when the character is loaded
-		if (Field<int>(ecx, kDelayedLoadOffset) != 0) {
+		if (Field<int>(ecx, Addresses().nDelayedLoadOffset) != 0) {
 			return;
 		}
 		void* pAvatar = (BYTE*)ecx + kAvatarOffset;
@@ -167,7 +193,7 @@ namespace {
 		if (!chair.IsPlain()) {
 			seats[pAvatar] = chair;
 		}
-		const int nRiding = Field<int>(pAvatar, kRidingVehicleOffset);
+		const int nRiding = Field<int>(pAvatar, Addresses().nRidingVehicleOffset);
 		if (chair.nMount != 0) {
 			if (nRiding != chair.nMount) {
 				_CAvatar__SetRidingVehicle(pAvatar, chair.nMount);
@@ -223,6 +249,21 @@ namespace {
 		return _LoadTamingMobAction(nVehicleID, nAction, anEquips, aFrames, bTired);
 	}
 
+	// The same for TMS121, whose LoadTamingMobAction is a __thiscall that returns nothing
+	void __fastcall LoadTamingMobAction_Hook121(void* ecx, void* edx, int nVehicleID, int nAction, int* anEquips, int bTired, void* aFrames) {
+		if (IsStandIn(nVehicleID)) {
+			load_tamingmob_action(kSitAction, nVehicleID, nVehicleID, aFrames);
+			return;
+		}
+		_LoadTamingMobAction121(ecx, nVehicleID, nAction, anEquips, bTired, aFrames);
+	}
+
+	const DWORD kTamingMobPath113 = 0x006045EA;
+	const DWORD kMountKindNext113 = 0x00604590;
+	const DWORD kTamingMobPath121 = 0x00676C7F;
+	const DWORD kMountKindNext121 = 0x00676C34;
+	const DWORD kTaming190Path121 = 0x00676CA9;
+
 	// The picture of a stand-in is the one of the real mount, Character/TamingMob/0198xxxx.img
 	__declspec(naked) void MountKind_Hook() {
 		__asm {
@@ -234,11 +275,32 @@ namespace {
 			jae original
 			add ecx, kChairMountFirst
 			mov [ebp + 0x0C], ecx
-			jmp kTamingMobPath
+			jmp kTamingMobPath113
 		original:
 			mov ecx, eax
 			sub ecx, 0xB4
-			jmp kMountKindNext
+			jmp kMountKindNext113
+		}
+	}
+
+	// The same for TMS121, whose switch compares eax with 190 first (5 bytes, replaced by one jmp)
+	__declspec(naked) void MountKind_Hook121() {
+		__asm {
+			cmp eax, 193
+			jne original
+			mov ecx, [ebp + 0x0C]
+			sub ecx, kStandInFirst
+			cmp ecx, kChairMountCount
+			jae original
+			add ecx, kChairMountFirst
+			mov [ebp + 0x0C], ecx
+			jmp kTamingMobPath121
+		original:
+			cmp eax, 0xBE
+			je taming190
+			jmp kMountKindNext121
+		taming190:
+			jmp kTaming190Path121
 		}
 	}
 
@@ -255,11 +317,14 @@ namespace {
 
 	// Nothing is changed unless all of the code is where it should be
 	bool CheckClient() {
-		const struct {
+		const bool bIs121 = ClientVersion::Get() == ClientVersion::Id::V121;
+		const ChairAddresses& a = Addresses();
+		struct CodeCheck {
 			DWORD dwAddress;
 			size_t nSize;
 			BYTE code[26];
-		} codes[] = {
+		};
+		const CodeCheck codes113[] = {
 			{ 0x009567FC, 5, { 0xB8, 0x84, 0x1D, 0xB0, 0x00 } },
 			// cmp dword ptr [edi+390h], 0 in it
 			{ 0x0095680E, 7, { 0x83, 0xBF, 0x90, 0x03, 0x00, 0x00, 0x00 } },
@@ -274,13 +339,34 @@ namespace {
 			{ 0x00453BA5, 7, { 0x83, 0xBB, 0x28, 0x0E, 0x00, 0x00, 0x00 } },
 			{ 0x00451492, 5, { 0xB8, 0xC2, 0x59, 0xAA, 0x00 } },
 			{ 0x00413EC9, 9, { 0x55, 0x8B, 0xEC, 0x53, 0x56, 0x57, 0x8B, 0x7D, 0x0C } },
-			{ kLoadTamingMobActionPart, 5, { 0xB8, 0x4A, 0x12, 0xAA, 0x00 } },
-			{ kMountKind, 26, { 0x8B, 0xC8, 0x81, 0xE9, 0xB4, 0x00, 0x00, 0x00, 0x0F, 0x84, 0xA8, 0x00, 0x00, 0x00, 0x83, 0xE9, 0x0A, 0x74, 0x79,
+			{ a.dwLoadTamingMobActionPart, 5, { 0xB8, 0x4A, 0x12, 0xAA, 0x00 } },
+			{ a.dwMountKind, 26, { 0x8B, 0xC8, 0x81, 0xE9, 0xB4, 0x00, 0x00, 0x00, 0x0F, 0x84, 0xA8, 0x00, 0x00, 0x00, 0x83, 0xE9, 0x0A, 0x74, 0x79,
 				0x49, 0x74, 0x4C, 0x49, 0x49, 0x74, 0x48 } },
-			{ kTamingMobPath, 8, { 0x8D, 0x45, 0xB4, 0x68, 0x4F, 0x0D, 0x00, 0x00 } },
+			{ a.dwTamingMobPath, 8, { 0x8D, 0x45, 0xB4, 0x68, 0x4F, 0x0D, 0x00, 0x00 } },
 		};
-		for (const auto& code : codes) {
-			if (memcmp((const void*)code.dwAddress, code.code, code.nSize) != 0) {
+		const CodeCheck codes121[] = {
+			{ 0x00A9AEB0, 5, { 0xB8, 0x28, 0x43, 0xC9, 0x00 } },
+			// cmp dword ptr [esi+43Ch], 0 in it
+			{ 0x00A9AEC1, 7, { 0x83, 0xBE, 0x3C, 0x04, 0x00, 0x00, 0x00 } },
+			// In CUser::Update: push [eax]; lea ecx, [esi+88h]; call CAvatar::SetRidingVehicle
+			{ 0x00A8EB6E, 13, { 0xFF, 0x30, 0x8D, 0x8E, 0x88, 0x00, 0x00, 0x00, 0xE8, 0x40, 0x40, 0x9D, 0xFF } },
+			// CAvatar::SetRidingVehicle, up to mov [esi+378h], eax
+			{ 0x00462BBB, 24, { 0x56, 0x8B, 0xF1, 0x83, 0xBE, 0x20, 0x03, 0x00, 0x00, 0x00, 0x75, 0x1E, 0x8B, 0x44, 0x24, 0x08, 0x6A, 0x00,
+				0x89, 0x86, 0x78, 0x03, 0x00, 0x00 } },
+			{ 0x0045E435, 5, { 0xB8, 0xE2, 0xA3, 0xC2, 0x00 } },
+			// In CAvatar::Update: cmp dword ptr [ebx+15D8h], 0; lea esi, [ebx+15D8h], and cmp dword ptr [ebx+15F4h], 0
+			{ 0x0045E826, 13, { 0x83, 0xBB, 0xD8, 0x15, 0x00, 0x00, 0x00, 0x8D, 0xB3, 0xD8, 0x15, 0x00, 0x00 } },
+			{ 0x0045EDC5, 7, { 0x83, 0xBB, 0xF4, 0x15, 0x00, 0x00, 0x00 } },
+			{ 0x0045BEBC, 5, { 0xB8, 0x4E, 0xA0, 0xC2, 0x00 } },
+			{ a.dwLoadTamingMobAction, 5, { 0xB8, 0x88, 0x4B, 0xC2, 0x00 } },
+			{ a.dwLoadTamingMobActionPart, 5, { 0xB8, 0xBE, 0x4C, 0xC2, 0x00 } },
+			{ a.dwMountKind, 5, { 0x3D, 0xBE, 0x00, 0x00, 0x00 } },
+			{ a.dwTamingMobPath, 8, { 0x8D, 0x45, 0xAC, 0x68, 0x3F, 0x0D, 0x00, 0x00 } },
+		};
+		const CodeCheck* codes = bIs121 ? codes121 : codes113;
+		const size_t nCodes = bIs121 ? _countof(codes121) : _countof(codes113);
+		for (size_t i = 0; i < nCodes; i++) {
+			if (memcmp((const void*)codes[i].dwAddress, codes[i].code, codes[i].nSize) != 0) {
 				return false;
 			}
 		}
@@ -294,22 +380,37 @@ namespace Chair {
 			DEBUG(L"Unable to match the chair functions of the client");
 			return false;
 		}
-		SADDR(&_CUser__SetActivePortableChair, 0x009567FC);
-		SADDR(&_CAvatar__SetRidingVehicle, 0x00458155);
-		SADDR(&_CAvatar__Update, 0x004535BF);
-		SADDR(&_CAvatar__Destructor, 0x00451492);
-		SADDR(&_LoadTamingMobAction, 0x00413EC9);
+		const ChairAddresses& a = Addresses();
+		const bool bIs121 = ClientVersion::Get() == ClientVersion::Id::V121;
+		load_tamingmob_action = reinterpret_cast<decltype(load_tamingmob_action)>(a.dwLoadTamingMobActionPart);
+		SADDR(&_CUser__SetActivePortableChair, a.dwSetActivePortableChair);
+		SADDR(&_CAvatar__SetRidingVehicle, a.dwSetRidingVehicle);
+		SADDR(&_CAvatar__Update, a.dwUpdate);
+		SADDR(&_CAvatar__Destructor, a.dwDestructor);
+		if (bIs121) {
+			SADDR(&_LoadTamingMobAction121, a.dwLoadTamingMobAction);
+		}
+		else {
+			SADDR(&_LoadTamingMobAction, a.dwLoadTamingMobAction);
+		}
 
-		// jmp MountKind_Hook, then 3 nop
+		// jmp MountKind_Hook. TMS113 also needs 3 nop for the rest of mov ecx, eax; sub ecx, 0B4h
 		BYTE jump[8] = { 0xE9, 0, 0, 0, 0, 0x90, 0x90, 0x90 };
-		*(DWORD*)(jump + 1) = (DWORD)MountKind_Hook - (kMountKind + 5);
+		const size_t nMountKindSize = bIs121 ? 5 : sizeof(jump);
+		*(DWORD*)(jump + 1) = (DWORD)(bIs121 ? (void*)MountKind_Hook121 : (void*)MountKind_Hook) - (a.dwMountKind + 5);
 
 		// The path first: without it a stand-in would have no picture
-		return Write(kMountKind, jump, sizeof(jump)) &&
-			SHOOK(true, &_LoadTamingMobAction, LoadTamingMobAction_Hook) &&
+		bool ok = Write(a.dwMountKind, jump, nMountKindSize) &&
 			SHOOK(true, &_CAvatar__Destructor, CAvatar__Destructor_Hook) &&
 			SHOOK(true, &_CAvatar__Update, CAvatar__Update_Hook) &&
 			SHOOK(true, &_CAvatar__SetRidingVehicle, CAvatar__SetRidingVehicle_Hook) &&
 			SHOOK(true, &_CUser__SetActivePortableChair, CUser__SetActivePortableChair_Hook);
+		if (bIs121) {
+			ok = SHOOK(true, &_LoadTamingMobAction121, LoadTamingMobAction_Hook121) && ok;
+		}
+		else {
+			ok = SHOOK(true, &_LoadTamingMobAction, LoadTamingMobAction_Hook) && ok;
+		}
+		return ok;
 	}
 }

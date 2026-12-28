@@ -1,6 +1,6 @@
 #pragma once
 
-// Writes why the client closes itself, crashes or loses the connection to Error.log in the client directory, TMS113 only
+// Writes why the client closes itself, crashes or loses the connection to Error.log in the client directory, TMS113 and TMS121
 namespace ErrorLog {
 	bool Hook();
 	// The resources that were read last. After ResMan::Extend, which looks for the unchanged code of both functions

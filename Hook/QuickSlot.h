@@ -1,6 +1,6 @@
 #pragma once
 
-// Places the quick slots next to the status bar if the screen is wide enough, TMS113 only
+// Places the quick slots next to the status bar if the screen is wide enough, TMS113 and TMS121
 namespace QuickSlot {
 	bool Hook();
 

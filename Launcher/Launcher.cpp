@@ -11,7 +11,7 @@
 #else
 #define IS_DEV false
 #endif
-#define GAME_DIR L"F:\\v113"
+#define GAME_DIR L"D:\\SF_Files\\MapleStory_121_client"
 #define GAME_NAME L"MapleStory.exe"
 #define DLL_NAME L"Hook.dll"
 

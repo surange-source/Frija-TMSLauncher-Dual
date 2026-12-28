@@ -48,6 +48,7 @@ public:
 		std::wstring wmsg = L"[Debug] ";\
 		wmsg += msg;\
 		OutputDebugStringW(wmsg.c_str());\
+		DiagLogW(wmsg.c_str());\
 	}
 #else
 #define DEBUG(msg)

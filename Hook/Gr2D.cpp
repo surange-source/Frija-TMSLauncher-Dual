@@ -1,29 +1,103 @@
 #include "pch.h"
 #include "Gr2D.h"
+#include "Resources/ClientVersion.h"
 
 #include <unordered_map>
 #include <vector>
 
 namespace {
-	// IWzGr2D object
-	const size_t kWidthOffset = 0x20;
-	const size_t kHeightOffset = 0x24;
-	const size_t kBackBufferWidthOffset = 0x30; // D3DPRESENT_PARAMETERS
-	const size_t kBackBufferHeightOffset = 0x34;
-	const size_t kWindowedOffset = 0x4C;
-	const size_t kDesktopWidthOffset = 0x7C; // D3DDISPLAYMODE of the desktop
-	const size_t kDesktopHeightOffset = 0x80;
-	const size_t kDeviceStatusOffset = 0x94;
-	const size_t kWindowOffset = 0x98;
-	const size_t kFpsModeOffset = 0x240;
-	const size_t kCenterXOffset = 0xC4; // The camera, updated in every frame before the layers are drawn
-	const size_t kCenterYOffset = 0xC8;
+	// IWzGr2D object fields and the Gr2D_DX8.dll RVAs differ per client version
+	struct Gr2DAddresses {
+		size_t nWidthOffset;
+		size_t nHeightOffset;
+		size_t nBackBufferWidthOffset; // D3DPRESENT_PARAMETERS
+		size_t nBackBufferHeightOffset;
+		size_t nWindowedOffset;
+		size_t nDeviceStatusOffset;
+		size_t nWindowOffset;
+		size_t nFpsModeOffset;
+		size_t nCenterXOffset; // The camera, updated in every frame before the layers are drawn
+		size_t nCenterYOffset;
+		DWORD dwToggleWindowModeRVA;
+		DWORD dwFitWindowRVA;
+		DWORD dwGetSnapshotRVA;
+		BYTE toggleCode[16];
+		BYTE fitCode[16];
+		BYTE snapshotCode[12];
+		DWORD dwLayerVTableRVA;
+		DWORD dwLayerDestructorRVA;
+		DWORD dwLayerAlphaRVA;
+		DWORD dwSetVerticesRVA;
+		DWORD dwSetVerticesCallRVA;
+		// The desktop display mode the object keeps for the window mode search, and the
+		// client side of it: the PcCreateObject<IWzGr2D> call in CWvsApp::InitializeGr2D
+		size_t nDesktopWidthOffset;
+		size_t nDesktopHeightOffset;
+		DWORD dwFindDisplayModeRVA;
+		DWORD dwCreateCall;
+		DWORD dwPcCreateObject;
+		BYTE findDisplayModeCode[20];
+		int nFindDisplayModeCodeSize;
+	};
+	const Gr2DAddresses kGr2D113 = {
+		0x20, 0x24, 0x30, 0x34, 0x4C, 0x94, 0x98, 0x240, 0xC4, 0xC8,
+		0x3CC2, 0x3D72, 0x3FD8,
+		{ 0x55, 0x8B, 0xEC, 0x83, 0xEC, 0x5C, 0x53, 0x56, 0x57, 0x8B, 0xD9, 0x6A, 0xF0, 0xFF, 0xB3, 0x98 },
+		{ 0x55, 0x8B, 0xEC, 0x83, 0xEC, 0x20, 0x56, 0x57, 0x8B, 0xF1, 0x6A, 0xF0, 0xFF, 0xB6, 0x98, 0x00 },
+		{ 0x55, 0x8B, 0xEC, 0x83, 0xEC, 0x2C, 0x66, 0x81, 0x7D, 0x0C, 0x13, 0x40 },
+		0x2D3C8, 0x6B09, 0xD848,
+		0xCDC2, 0xDADC,
+		0x7C, 0x80,
+		0x2DCC,
+		0x00A13EE2, 0x00A17251,
+		{ 0xE8, 0x5A, 0x70, 0x02, 0x00, 0x83, 0xEC, 0x68, 0x53, 0x57, 0x8B, 0xD9, 0x33, 0xFF, 0x39, 0x7B, 0x1C },
+		17,
+	};
+	// In TMS121 the window, device status, fps and center fields moved down the object.
+	// Width/height (0x20/0x24) and the D3D present parameters (BackBufferWidth/Height at 0x30/0x34,
+	// Windowed at 0x4C) stay where they are: the 0x5C-byte block copied into 0x20 holds a 0x10-byte
+	// header followed by D3DPRESENT_PARAMETERS at 0x30 (that is the pointer Reset gets)
+	const Gr2DAddresses kGr2D121 = {
+		0x20, 0x24, 0x30, 0x34, 0x4C, 0x9C, 0xA0, 0x250, 0xCC, 0xD0,
+		0x3DDE, 0x3EC5, 0x41A6,
+		{ 0x55, 0x8B, 0xEC, 0x83, 0xEC, 0x6C, 0x53, 0x56, 0x57, 0x8B, 0xD9, 0x6A, 0xF0, 0xFF, 0xB3, 0xA0 },
+		{ 0x55, 0x8B, 0xEC, 0x51, 0x56, 0x8B, 0xF1, 0x6A, 0xF0, 0xFF, 0xB6, 0xA0, 0x00, 0x00, 0x00, 0xFF },
+		{ 0x55, 0x8B, 0xEC, 0x83, 0xEC, 0x2C, 0x66, 0x81, 0x7D, 0x0C, 0x13, 0x40 },
+		0x2D400, 0x6C4F, 0xD9A1,
+		0xCF1B, 0xDC35,
+		// The desktop mode stays at 0x7C/0x80 in TMS121 (GetAdapterDisplayMode writes it there)
+		0x7C, 0x80,
+		0x2F68,
+		0x00B87BF9, 0x00B8BA93,
+		{ 0xE8, 0x3E, 0x71, 0x02, 0x00, 0x83, 0xEC, 0x68, 0x53, 0x56, 0x57, 0x33, 0xFF, 0x8B, 0xD9, 0x89, 0x7D, 0xF0 },
+		18,
+	};
+	const Gr2DAddresses& Addresses() {
+		return ClientVersion::Get() == ClientVersion::Id::V121 ? kGr2D121 : kGr2D113;
+	}
+	// Field offsets and RVAs, selected by the detected client version
+	size_t kWidthOffset() { return Addresses().nWidthOffset; }
+	size_t kHeightOffset() { return Addresses().nHeightOffset; }
+	size_t kBackBufferWidthOffset() { return Addresses().nBackBufferWidthOffset; }
+	size_t kBackBufferHeightOffset() { return Addresses().nBackBufferHeightOffset; }
+	size_t kWindowedOffset() { return Addresses().nWindowedOffset; }
+	size_t kDeviceStatusOffset() { return Addresses().nDeviceStatusOffset; }
+	size_t kWindowOffset() { return Addresses().nWindowOffset; }
+	size_t kFpsModeOffset() { return Addresses().nFpsModeOffset; }
+	size_t kCenterXOffset() { return Addresses().nCenterXOffset; }
+	size_t kCenterYOffset() { return Addresses().nCenterYOffset; }
+	DWORD kToggleWindowModeRVA() { return Addresses().dwToggleWindowModeRVA; }
+	DWORD kFitWindowRVA() { return Addresses().dwFitWindowRVA; }
+	DWORD kGetSnapshotRVA() { return Addresses().dwGetSnapshotRVA; }
+	DWORD kLayerVTableRVA() { return Addresses().dwLayerVTableRVA; }
+	DWORD kLayerDestructorRVA() { return Addresses().dwLayerDestructorRVA; }
+	DWORD kLayerAlphaRVA() { return Addresses().dwLayerAlphaRVA; } // In the function that draws a layer, the alpha has just been read
+	DWORD kSetVerticesCallRVA() { return Addresses().dwSetVerticesCallRVA; }
+	DWORD kSetVerticesRVA() { return Addresses().dwSetVerticesRVA; }
+	size_t kDesktopWidthOffset() { return Addresses().nDesktopWidthOffset; }
+	size_t kDesktopHeightOffset() { return Addresses().nDesktopHeightOffset; }
+	DWORD kFindDisplayModeRVA() { return Addresses().dwFindDisplayModeRVA; }
 	const HRESULT kDeviceNotReset = 0x88760869; // D3DERR_DEVICENOTRESET
-
-	const DWORD kFindDisplayModeRVA = 0x2DCC;
-	const DWORD kToggleWindowModeRVA = 0x3CC2;
-	const DWORD kFitWindowRVA = 0x3D72;
-	const DWORD kGetSnapshotRVA = 0x3FD8;
 	const VARTYPE kSnapshotType = 0x4013; // VT_BYREF | VT_UI4
 
 	static int nWidth = 800;
@@ -95,6 +169,22 @@ namespace {
 		SetWindowPos(hWnd, HWND_NOTOPMOST, x, y, w, h, SWP_NOACTIVATE | SWP_FRAMECHANGED | SWP_SHOWWINDOW);
 	}
 
+	// void __thiscall IWzGr2D::ToggleWindowMode(void *this), does nothing without a matching display mode
+	static void(__thiscall* _ToggleWindowMode)(void* ecx) = nullptr;
+
+	// void __thiscall IWzGr2D::FitWindow(void *this), called after every device reset
+	static void(__thiscall* _FitWindow)(void* ecx) = nullptr;
+	void __fastcall FitWindow_Hook(void* ecx, void* edx) {
+		HWND hWnd = Field<HWND>(ecx, kWindowOffset());
+		DEBUG(L"FitWindow_Hook w=" + std::to_wstring(Field<int>(ecx, kWidthOffset())) + L" h=" + std::to_wstring(Field<int>(ecx, kHeightOffset())) +
+			L" windowed=" + std::to_wstring((int)Field<BOOL>(ecx, kWindowedOffset())));
+		if (!Field<BOOL>(ecx, kWindowedOffset()) || IsIconic(hWnd)) {
+			_FitWindow(ecx);
+			return;
+		}
+		FitWindow(hWnd, Field<int>(ecx, kWidthOffset()), Field<int>(ecx, kHeightOffset()));
+	}
+
 	// The result of FindDisplayMode, the same as the fields of the object from kWidthOffset on
 	struct DisplayMode {
 		int nWidth;
@@ -114,7 +204,7 @@ namespace {
 	int __fastcall FindDisplayMode_Hook(void* ecx, void* edx, DisplayMode* pResult, int nColorDepth, int nWidth, int nHeight, int nRefreshRate) {
 		int ret = _FindDisplayMode(ecx, pResult, nColorDepth, nWidth, nHeight, nRefreshRate);
 		if (ret == 0 && nColorDepth == 0) {
-			ret = _FindDisplayMode(ecx, pResult, nColorDepth, Field<int>(ecx, kDesktopWidthOffset), Field<int>(ecx, kDesktopHeightOffset), nRefreshRate);
+			ret = _FindDisplayMode(ecx, pResult, nColorDepth, Field<int>(ecx, kDesktopWidthOffset()), Field<int>(ecx, kDesktopHeightOffset()), nRefreshRate);
 			if (ret != 0) {
 				pResult->nWidth = pResult->nBackBufferWidth = nWidth;
 				pResult->nHeight = pResult->nBackBufferHeight = nHeight;
@@ -123,27 +213,13 @@ namespace {
 		return ret;
 	}
 
-	// TMS113 void __cdecl PcCreateObject(const wchar_t *sName, IWzGr2D **ppGr2D, IUnknown *pOuter)
-	static auto PcCreateObject_Gr2D = reinterpret_cast<void(__cdecl*)(const wchar_t* sName, void** ppGr2D, void* pOuter)>(0x00A17251);
+	// void __cdecl PcCreateObject(const wchar_t *sName, IWzGr2D **ppGr2D, IUnknown *pOuter), set in FixDisplayMode()
+	static void(__cdecl* PcCreateObject_Gr2D)(const wchar_t* sName, void** ppGr2D, void* pOuter) = nullptr;
 	void __cdecl PcCreateObject_Gr2D_Hook(const wchar_t* sName, void** ppGr2D, void* pOuter) {
 		PcCreateObject_Gr2D(sName, ppGr2D, pOuter);
-		if (*ppGr2D != nullptr && !Gr2D::HookDisplayMode(*ppGr2D)) {
+		if (ppGr2D != nullptr && *ppGr2D != nullptr && !Gr2D::HookDisplayMode(*ppGr2D)) {
 			DEBUG(L"Unable to hook the search for a display mode");
 		}
-	}
-
-	// void __thiscall IWzGr2D::ToggleWindowMode(void *this), does nothing without a matching display mode
-	static void(__thiscall* _ToggleWindowMode)(void* ecx) = nullptr;
-
-	// void __thiscall IWzGr2D::FitWindow(void *this), called after every device reset
-	static void(__thiscall* _FitWindow)(void* ecx) = nullptr;
-	void __fastcall FitWindow_Hook(void* ecx, void* edx) {
-		HWND hWnd = Field<HWND>(ecx, kWindowOffset);
-		if (!Field<BOOL>(ecx, kWindowedOffset) || IsIconic(hWnd)) {
-			_FitWindow(ecx);
-			return;
-		}
-		FitWindow(hWnd, Field<int>(ecx, kWidthOffset), Field<int>(ecx, kHeightOffset));
 	}
 
 	// HRESULT __stdcall IWzGr2D::GetSnapshot(this, VARIANT vBuffer, int nSize, int x, int y)
@@ -151,12 +227,12 @@ namespace {
 	// window isn't entirely on the screen
 	static HRESULT(__stdcall* _GetSnapshot)(void* pThis, VARIANT vBuffer, DWORD nSize, int x, int y) = nullptr;
 	HRESULT __stdcall GetSnapshot_Hook(void* pThis, VARIANT vBuffer, DWORD nSize, int x, int y) {
-		HWND hWnd = Field<HWND>(pThis, kWindowOffset);
-		const int width = Field<int>(pThis, kWidthOffset);
-		const int height = Field<int>(pThis, kHeightOffset);
+		HWND hWnd = Field<HWND>(pThis, kWindowOffset());
+		const int width = Field<int>(pThis, kWidthOffset());
+		const int height = Field<int>(pThis, kHeightOffset());
 		const DWORD nNeeded = width * height * sizeof(DWORD);
 		RECT client;
-		if (!Field<BOOL>(pThis, kWindowedOffset) || vBuffer.vt != kSnapshotType || vBuffer.byref == nullptr ||
+		if (!Field<BOOL>(pThis, kWindowedOffset()) || vBuffer.vt != kSnapshotType || vBuffer.byref == nullptr ||
 			nSize < nNeeded || !GetClientRect(hWnd, &client)) {
 			return _GetSnapshot(pThis, vBuffer, nSize, x, y);
 		}
@@ -202,9 +278,6 @@ namespace {
 	}
 
 #pragma region Layer
-	const DWORD kLayerVTableRVA = 0x2D3C8;
-	const DWORD kLayerDestructorRVA = 0x6B09;
-	const DWORD kLayerAlphaRVA = 0xD848; // In the function that draws a layer, the alpha has just been read
 	const DWORD kLayerHiddenDistance = 0x5FD;
 
 	// Layers with an opacity. Never freed, because the client may still use the hooks while this dll is unloaded
@@ -266,8 +339,6 @@ namespace {
 
 #pragma region Scale
 	// In the function that draws a layer. The position, the size of the picture and the clipping are all made from these arguments
-	const DWORD kSetVerticesCallRVA = 0xDADC;
-	const DWORD kSetVerticesRVA = 0xCDC2;
 	const size_t kGetOriginIndex = 0x60 / sizeof(void*); // IWzVector2D
 	const size_t kGetOverlayIndex = 0xF8 / sizeof(void*); // IWzGr2DLayer
 	const int kMaxOrigins = 32;
@@ -369,8 +440,8 @@ namespace {
 			return _Layer__SetVertices(ecx, nRotation, nWidth, nHeight, pRect, pCanvasSize, nFlipX);
 		}
 		// The position is one in the map, the camera decides which part of it is on the screen
-		const int x = Field<int>(pScaledGr2D, kCenterXOffset) - Field<int>(pScaledGr2D, kWidthOffset) / 2;
-		const int y = Field<int>(pScaledGr2D, kCenterYOffset) - Field<int>(pScaledGr2D, kHeightOffset) / 2;
+		const int x = Field<int>(pScaledGr2D, kCenterXOffset()) - Field<int>(pScaledGr2D, kWidthOffset()) / 2;
+		const int y = Field<int>(pScaledGr2D, kCenterYOffset()) - Field<int>(pScaledGr2D, kHeightOffset()) / 2;
 		const RECT rect = { x + (pRect->left - x) * nScale, y + (pRect->top - y) * nScale,
 			x + (pRect->right - x) * nScale, y + (pRect->bottom - y) * nScale };
 		const int ret = _Layer__SetVertices(ecx, nRotation, nWidth * nScale, nHeight * nScale, &rect, pCanvasSize, nFlipX * nScale);
@@ -399,8 +470,15 @@ namespace {
 
 namespace Gr2D {
 	bool FixDisplayMode() {
+		// TMS121 does not need this: its wrapper already uses the desktop mode for a window
+		// (color depth 0) instead of searching one, see docs/features/resolution.md. The TMS121
+		// addresses are in the table, but the hook stays off there.
+		if (ClientVersion::Get() != ClientVersion::Id::V113) {
+			return false;
+		}
+		PcCreateObject_Gr2D = reinterpret_cast<void(__cdecl*)(const wchar_t* sName, void** ppGr2D, void* pOuter)>(Addresses().dwPcCreateObject);
 		// CWvsApp::InitializeGr2D, the only place where the object is created. Its next call to the object looks for the display mode
-		const DWORD kCreateCall = 0x00A13EE2;
+		const DWORD kCreateCall = Addresses().dwCreateCall;
 		const DWORD dwOffset = (DWORD)PcCreateObject_Gr2D - (kCreateCall + 5);
 		BYTE code[5] = { 0xE8 };
 		*(DWORD*)(code + 1) = dwOffset;
@@ -426,13 +504,14 @@ namespace Gr2D {
 		if (pBase == nullptr) {
 			return false;
 		}
+		const Gr2DAddresses& a = Addresses();
 		// After mov eax, imm32, whose value depends on the address of the dll
-		const BYTE findCode[] = { 0xE8, 0x5A, 0x70, 0x02, 0x00, 0x83, 0xEC, 0x68, 0x53, 0x57, 0x8B, 0xD9, 0x33, 0xFF, 0x39, 0x7B, 0x1C };
-		if (pBase[kFindDisplayModeRVA] != 0xB8 || memcmp(pBase + kFindDisplayModeRVA + 5, findCode, sizeof(findCode)) != 0) {
+		if (pBase[kFindDisplayModeRVA()] != 0xB8 ||
+			memcmp(pBase + kFindDisplayModeRVA() + 5, a.findDisplayModeCode, a.nFindDisplayModeCodeSize) != 0) {
 			DEBUG(L"Unknown Gr2D_DX8.dll");
 			return false;
 		}
-		SADDR(&_FindDisplayMode, (ULONG_PTR)pBase + kFindDisplayModeRVA);
+		SADDR(&_FindDisplayMode, (ULONG_PTR)pBase + kFindDisplayModeRVA());
 		bHooked = SHOOK(true, &_FindDisplayMode, FindDisplayMode_Hook);
 		return bHooked;
 	}
@@ -444,44 +523,50 @@ namespace Gr2D {
 		}
 		const BYTE* pBase = GetBase(pGr2D);
 		if (pBase == nullptr) {
+			DEBUG(L"Gr2D::Hook GetBase failed");
 			return false;
 		}
-		const BYTE toggleCode[] = { 0x55, 0x8B, 0xEC, 0x83, 0xEC, 0x5C, 0x53, 0x56, 0x57, 0x8B, 0xD9, 0x6A, 0xF0, 0xFF, 0xB3, 0x98 };
-		const BYTE fitCode[] = { 0x55, 0x8B, 0xEC, 0x83, 0xEC, 0x20, 0x56, 0x57, 0x8B, 0xF1, 0x6A, 0xF0, 0xFF, 0xB6, 0x98, 0x00 };
-		const BYTE snapshotCode[] = { 0x55, 0x8B, 0xEC, 0x83, 0xEC, 0x2C, 0x66, 0x81, 0x7D, 0x0C, 0x13, 0x40 };
-		if (memcmp(pBase + kToggleWindowModeRVA, toggleCode, sizeof(toggleCode)) != 0 ||
-			memcmp(pBase + kFitWindowRVA, fitCode, sizeof(fitCode)) != 0 ||
-			memcmp(pBase + kGetSnapshotRVA, snapshotCode, sizeof(snapshotCode)) != 0) {
+		const Gr2DAddresses& a = Addresses();
+		if (memcmp(pBase + kToggleWindowModeRVA(), a.toggleCode, sizeof(a.toggleCode)) != 0 ||
+			memcmp(pBase + kFitWindowRVA(), a.fitCode, sizeof(a.fitCode)) != 0 ||
+			memcmp(pBase + kGetSnapshotRVA(), a.snapshotCode, sizeof(a.snapshotCode)) != 0) {
 			DEBUG(L"Unknown Gr2D_DX8.dll");
 			return false;
 		}
-		SADDR(&_ToggleWindowMode, (ULONG_PTR)pBase + kToggleWindowModeRVA);
-		SADDR(&_FitWindow, (ULONG_PTR)pBase + kFitWindowRVA);
-		SADDR(&_GetSnapshot, (ULONG_PTR)pBase + kGetSnapshotRVA);
-		bHooked = SHOOK(true, &_FitWindow, FitWindow_Hook) && SHOOK(true, &_GetSnapshot, GetSnapshot_Hook);
+		DEBUG(L"Gr2D::Hook base=" + Int2String((ULONG_PTR)pBase));
+		SADDR(&_ToggleWindowMode, (ULONG_PTR)pBase + kToggleWindowModeRVA());
+		SADDR(&_FitWindow, (ULONG_PTR)pBase + kFitWindowRVA());
+		SADDR(&_GetSnapshot, (ULONG_PTR)pBase + kGetSnapshotRVA());
+		const bool bFit = SHOOK(true, &_FitWindow, FitWindow_Hook) != FALSE;
+		const bool bSnapshot = SHOOK(true, &_GetSnapshot, GetSnapshot_Hook) != FALSE;
+		DEBUG(L"Gr2D::Hook SHOOK fit=" + std::to_wstring(bFit) + L" snapshot=" + std::to_wstring(bSnapshot));
+		bHooked = bFit && bSnapshot;
 		return bHooked;
 	}
 
 	bool SetScreenSize(void* pGr2D, int width, int height) {
 		// Leave fullscreen with the old size, its present parameters are different
-		const bool bFullScreen = !Field<BOOL>(pGr2D, kWindowedOffset);
-		const int nFpsMode = Field<int>(pGr2D, kFpsModeOffset);
+		const bool bFullScreen = !Field<BOOL>(pGr2D, kWindowedOffset());
+		const int nFpsMode = Field<int>(pGr2D, kFpsModeOffset());
+		DEBUG(L"Gr2D::SetScreenSize " + std::to_wstring(width) + L"x" + std::to_wstring(height) + L" fullscreen=" + std::to_wstring((int)bFullScreen) +
+			L" oldW=" + std::to_wstring(Field<int>(pGr2D, kWidthOffset())) + L" oldH=" + std::to_wstring(Field<int>(pGr2D, kHeightOffset())) +
+			L" fps=" + std::to_wstring(nFpsMode) + L" status=" + Int2String((ULONG_PTR)Field<HRESULT>(pGr2D, kDeviceStatusOffset())));
 		if (bFullScreen) {
 			_ToggleWindowMode(pGr2D);
-			if (!Field<BOOL>(pGr2D, kWindowedOffset)) {
+			if (!Field<BOOL>(pGr2D, kWindowedOffset())) {
 				DEBUG(L"Unable to leave fullscreen");
 				return false;
 			}
 		}
-		Field<int>(pGr2D, kWidthOffset) = width;
-		Field<int>(pGr2D, kHeightOffset) = height;
-		Field<int>(pGr2D, kBackBufferWidthOffset) = width;
-		Field<int>(pGr2D, kBackBufferHeightOffset) = height;
+		Field<int>(pGr2D, kWidthOffset()) = width;
+		Field<int>(pGr2D, kHeightOffset()) = height;
+		Field<int>(pGr2D, kBackBufferWidthOffset()) = width;
+		Field<int>(pGr2D, kBackBufferHeightOffset()) = height;
 		if (bFullScreen && HasDisplayMode(width, height)) {
 			_ToggleWindowMode(pGr2D);
 		}
-		Field<int>(pGr2D, kFpsModeOffset) = nFpsMode; // The switch also changes it
-		Field<HRESULT>(pGr2D, kDeviceStatusOffset) = kDeviceNotReset;
+		Field<int>(pGr2D, kFpsModeOffset()) = nFpsMode; // The switch also changes it
+		Field<HRESULT>(pGr2D, kDeviceStatusOffset()) = kDeviceNotReset;
 		nWidth = width;
 		nHeight = height;
 		return true;
@@ -500,9 +585,9 @@ namespace Gr2D {
 		}
 		const BYTE alphaCode[] = { 0x39, 0x7D, 0xD8, 0x0F, 0x8E, 0xFD, 0x05, 0x00, 0x00 }; // cmp [ebp - 28h], edi; jle hidden
 		const BYTE destructorCode[] = { 0x56, 0x8B, 0xF1, 0xC7, 0x46, 0xFC }; // The vtable is the next value
-		BYTE* pAlpha = pBase + kLayerAlphaRVA;
-		BYTE* pDestructor = pBase + kLayerDestructorRVA;
-		dwLayerVTable = (DWORD)pBase + kLayerVTableRVA;
+		BYTE* pAlpha = pBase + kLayerAlphaRVA();
+		BYTE* pDestructor = pBase + kLayerDestructorRVA();
+		dwLayerVTable = (DWORD)pBase + kLayerVTableRVA();
 		if (memcmp(pAlpha, alphaCode, sizeof(alphaCode)) != 0 || memcmp(pDestructor, destructorCode, sizeof(destructorCode)) != 0 ||
 			*(DWORD*)(pDestructor + sizeof(destructorCode)) != dwLayerVTable) {
 			DEBUG(L"Unknown Gr2D_DX8.dll");
@@ -533,9 +618,9 @@ namespace Gr2D {
 			return false;
 		}
 		BYTE* pBase = GetBase(pGr2D);
-		BYTE* pCall = pBase + kSetVerticesCallRVA;
+		BYTE* pCall = pBase + kSetVerticesCallRVA();
 		pScaledGr2D = pGr2D;
-		BYTE* pSetVertices = pBase + kSetVerticesRVA;
+		BYTE* pSetVertices = pBase + kSetVerticesRVA();
 		const BYTE functionCode[] = { 0x55, 0x8B, 0xEC, 0x83, 0xEC, 0x5C, 0x53, 0x56, 0x8B, 0xD9, 0x33, 0xF6 };
 		if (memcmp(pSetVertices, functionCode, sizeof(functionCode)) != 0 || pCall[0] != 0xE8 ||
 			*(DWORD*)(pCall + 1) != (DWORD)pSetVertices - ((DWORD)pCall + 5)) {

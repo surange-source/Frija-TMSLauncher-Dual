@@ -1,16 +1,26 @@
 #include "pch.h"
 #include "LongValue.h"
+#include "Resources/ClientVersion.h"
 
 #include <climits>
 
 namespace {
-	// PCOM.dll of TMS113, as offsets because it could be loaded at another address
-	const DWORD kTimeStamp = 0x4BB30A44;
-	const DWORD kReadBytes = 0x8A10;
-	const DWORD kReadInt = 0xC0AB;
-	// The two functions that read a value: first its type, then the number
-	const DWORD kTypeCalls[] = { 0xA708, 0xD406 };
-	const DWORD kIntCalls[] = { 0xA887, 0xD595 };
+	// PCOM.dll, as offsets because it could be loaded at another address.
+	// TMS121's PCOM.dll (timestamp 0x4C8F465A) reads values with a restructured layout (typed readers through the
+	// archive vtable, the compressed int read inlined), so no verified offsets are known for it yet and the check
+	// below fails there, which disables this feature on TMS121 only.
+	struct PcomAddresses {
+		DWORD dwTimeStamp;
+		DWORD dwReadBytes;
+		DWORD dwReadInt;
+		DWORD dwTypeCalls[2]; // The two functions that read a value: first its type, then the number
+		DWORD dwIntCalls[2];
+	};
+	const PcomAddresses kPcom113 = { 0x4BB30A44, 0x8A10, 0xC0AB, { 0xA708, 0xD406 }, { 0xA887, 0xD595 } };
+	const PcomAddresses kPcom121 = { 0x4C8F465A, 0, 0, { 0, 0 }, { 0, 0 } };
+	const PcomAddresses& Addresses() {
+		return ClientVersion::Get() == ClientVersion::Id::V121 ? kPcom121 : kPcom113;
+	}
 
 	const BYTE kTypeInt = 3; // VT_I4
 	const BYTE kTypeLong = 20; // VT_I8, unknown to the client
@@ -64,16 +74,16 @@ namespace {
 
 	bool CheckPCOM(const BYTE* pBase) {
 		const IMAGE_NT_HEADERS* pHeaders = (const IMAGE_NT_HEADERS*)(pBase + ((const IMAGE_DOS_HEADER*)pBase)->e_lfanew);
-		if (pHeaders->FileHeader.TimeDateStamp != kTimeStamp) {
+		if (pHeaders->FileHeader.TimeDateStamp != Addresses().dwTimeStamp) {
 			return false;
 		}
-		for (DWORD dwCall : kTypeCalls) {
-			if (!IsCall(pBase, dwCall, kReadBytes)) {
+		for (DWORD dwCall : Addresses().dwTypeCalls) {
+			if (!IsCall(pBase, dwCall, Addresses().dwReadBytes)) {
 				return false;
 			}
 		}
-		for (DWORD dwCall : kIntCalls) {
-			if (!IsCall(pBase, dwCall, kReadInt)) {
+		for (DWORD dwCall : Addresses().dwIntCalls) {
+			if (!IsCall(pBase, dwCall, Addresses().dwReadInt)) {
 				return false;
 			}
 		}
@@ -100,15 +110,15 @@ namespace LongValue {
 			DEBUG(L"Unable to match PCOM.dll");
 			return false;
 		}
-		SADDR(&_ReadBytes, (ULONG_PTR)(pBase + kReadBytes));
-		SADDR(&_ReadInt, (ULONG_PTR)(pBase + kReadInt));
+		SADDR(&_ReadBytes, (ULONG_PTR)(pBase + Addresses().dwReadBytes));
+		SADDR(&_ReadInt, (ULONG_PTR)(pBase + Addresses().dwReadInt));
 		// The types last, so that no LONG is read as an INT if one of them fails
-		for (DWORD dwCall : kIntCalls) {
+		for (DWORD dwCall : Addresses().dwIntCalls) {
 			if (!SetCall(pBase, dwCall, ReadInt_Hook)) {
 				return false;
 			}
 		}
-		for (DWORD dwCall : kTypeCalls) {
+		for (DWORD dwCall : Addresses().dwTypeCalls) {
 			if (!SetCall(pBase, dwCall, ReadType_Hook)) {
 				return false;
 			}

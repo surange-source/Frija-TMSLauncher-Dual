@@ -1,6 +1,6 @@
 #pragma once
 
-// The detail window of the stat window, TMS113 only
+// The detail window of the stat window, TMS113 and TMS121
 namespace StatWindow {
 	// Use the wide background of UI2.wz. Without it the window keeps its original look
 	bool WidenDetail();

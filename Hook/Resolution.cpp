@@ -2,8 +2,8 @@
 #include "Gr2D.h"
 #include "QuickSlot.h"
 #include "Resolution.h"
-#include "UiScale.h"
 
+#include "Resources/ClientVersion.h"
 #include "Resources/Config.h"
 #include "Resources/ResolutionTable.h"
 
@@ -27,63 +27,79 @@ namespace {
 		{ "2560*1440 (2K)", 2560, 1440, 2 },
 		{ "3840*2160 (4K)", 3840, 2160, 2 },
 	};
-	const int kDefaultIndex = 0;
+	const int kDefaultIndex = 3; // 1600*900
 
 	// Saved next to the other options of the client, the value is the width
 	const char* const kRegistryName = "soScreenWidth";
-	const size_t kConfigKeyOffset = 0x114; // TMS113 CConfig
 
-	// TMS113 singletons
-	void*& gGr2D = *reinterpret_cast<void**>(0x00BF66FC);
-	void*& gWndMan = *reinterpret_cast<void**>(0x00BF194C);
-	void*& gInputSystem = *reinterpret_cast<void**>(0x00BF1AAC);
-	void*& gConfig = *reinterpret_cast<void**>(0x00BF16EC);
-	void*& gStage = *reinterpret_cast<void**>(0x00BF34EC);
-	void*& gWvsContext = *reinterpret_cast<void**>(0x00BED280);
-	void*& gStatusBar = *reinterpret_cast<void**>(0x00BF1948);
-	void*& gGameMenu = *reinterpret_cast<void**>(0x00BF6140);
-	void*& gShortCutMenu = *reinterpret_cast<void**>(0x00BF6144);
-	void*& gScreenMsg = *reinterpret_cast<void**>(0x00BF3310);
-	void*& gSlideNotice = *reinterpret_cast<void**>(0x00BF5FF0);
-	void*& gStateWindow = *reinterpret_cast<void**>(0x00BF1C44);
-	// The center of a dialog position, the only reader is at 0x00805A81
-	int& gDialogCenterX = *reinterpret_cast<int*>(0x00BE5230);
+	// Whether the client is the TMS121 build the V121 addresses were verified against
+	bool IsV121() {
+		return ClientVersion::Get() == ClientVersion::Id::V121;
+	}
+
+	// One of two values, chosen by the detected client version
+	template <typename T>
+	T Pick(T v113, T v121) {
+		return IsV121() ? v121 : v113;
+	}
+
+	// All of these are expressions evaluated at run time: a static initializer would run when the DLL is loaded,
+	// before ClientVersion::Init() knows the version, and would pick the TMS113 values.
+
+	// Singletons
+#define gGr2D (*reinterpret_cast<void**>(Pick<DWORD>(0x00BF66FC, 0xDAAA78)))
+#define gWndMan (*reinterpret_cast<void**>(Pick<DWORD>(0x00BF194C, 0xDA4298)))
+#define gInputSystem (*reinterpret_cast<void**>(Pick<DWORD>(0x00BF1AAC, 0xDA4410)))
+#define gConfig (*reinterpret_cast<void**>(Pick<DWORD>(0x00BF16EC, 0xDA4018)))
+	// TMS121 stores the stage as ZRef<CStage> at 0xDA6EF0; like every ZRef, the CStage pointer is at +4
+#define gStage (*reinterpret_cast<void**>(Pick<DWORD>(0x00BF34EC, 0xDA6EF4)))
+#define gWvsContext (*reinterpret_cast<void**>(Pick<DWORD>(0x00BED280, 0xD9FB50)))
+#define gStatusBar (*reinterpret_cast<void**>(Pick<DWORD>(0x00BF1948, 0xDA4294)))
+#define gGameMenu (*reinterpret_cast<void**>(Pick<DWORD>(0x00BF6140, 0xDAA298)))
+#define gShortCutMenu (*reinterpret_cast<void**>(Pick<DWORD>(0x00BF6144, 0xDAA29C)))
+#define gScreenMsg (*reinterpret_cast<void**>(Pick<DWORD>(0x00BF3310, 0xDA6C40)))
+#define gSlideNotice (*reinterpret_cast<void**>(Pick<DWORD>(0x00BF5FF0, 0xDA9FE0)))
+	// CRadioManager singleton; its radio window is re-created on a resolution change (see RelocateWindows)
+#define gRadioManager (*reinterpret_cast<void**>(Pick<DWORD>(0x00BF1C44, 0x00DA45F0)))
+	// The center of a dialog position, the only reader is at 0x00805A81 (TMS113) / CUIEventAlarm (TMS121)
+#define gDialogCenterX (*reinterpret_cast<int*>(Pick<DWORD>(0x00BE5230, 0xD97370)))
 	// The center of the NPC dialog (CUtilDlgEx). The client writes it when one is closed, so the next one
 	// opens where the player has dragged it
-	int& gNpcDialogCenterX = *reinterpret_cast<int*>(0x00BE7398);
-	int& gNpcDialogCenterY = *reinterpret_cast<int*>(0x00BE739C);
+#define gNpcDialogCenterX (*reinterpret_cast<int*>(Pick<DWORD>(0x00BE7398, 0xD99B00)))
+#define gNpcDialogCenterY (*reinterpret_cast<int*>(Pick<DWORD>(0x00BE739C, 0xD99B04)))
 
-	// TMS113 CWnd
+	// CWnd
 	const size_t kWndLayerOffset = 0x18;
-	const size_t kWndWidthOffset = 0x1C;
-	const size_t kWndHeightOffset = 0x20;
-	// TMS113 CWndMan
-	const size_t kOrgWindowOffset = 0xD4;
-	const size_t kWindowHandleOffset = 0xA4;
-	// TMS113 ZList<CWnd *> of every window, the last one is on top
-	const DWORD kWindowListTail = 0x00BF6830;
+#define kWndWidthOffset (Pick<size_t>(0x1C, 0x24)) // TMS121 gained m_pAnimationLayer/m_pOverlabLayer
+#define kWndHeightOffset (Pick<size_t>(0x20, 0x28))
+	// CWndMan
+#define kOrgWindowOffset (Pick<size_t>(0xD4, 0x100))
+#define kWindowHandleOffset (Pick<size_t>(0xA4, 0xD0))
+	// ZList<CWnd *> of every window, the last one is on top
+#define kWindowListTail (Pick<DWORD>(0x00BF6830, 0xDAAC38))
 	const size_t kNodeSize = 0x10;
 	const size_t kNodePrevOffset = 0x08;
-	// TMS113 CWvsContext
-	const size_t kTemporaryStatViewOffset = 0x2D74;
-	const size_t kStateIconOffsets[] = { 0x2F24, 0x2F28 };
-	// TMS113 CConfig, the saved position of windows
-	const size_t kSavedXOffset = 0x120;
-	const size_t kSavedYOffset = 0x1A8;
-	const int kSavedCount = 34;
-	// TMS113 CInputSystem
+	// CWvsContext
+#define kTemporaryStatViewOffset (Pick<size_t>(0x2D74, 0x33BC))
+	// CConfig, the saved position of windows
+#define kConfigKeyOffset (Pick<size_t>(0x114, 0x11C))
+#define kSavedXOffset (Pick<size_t>(0x120, 0x128))
+#define kSavedYOffset (Pick<size_t>(0x1A8, 0x1C4))
+#define kSavedCount (Pick<int>(34, 39))
+	const int kMaxSavedCount = 39; // The larger of the two counts, for a fixed-size array
+	// CInputSystem
 	const size_t kMouseDeviceOffset = 0x0C; // Only in fullscreen
 	const size_t kCursorXOffset = 0x938;
 	const size_t kCursorYOffset = 0x93C;
-	// TMS113 CMapLoadable
+	// CMapLoadable
 	const size_t kPropFieldOffset = 0x30;
 
-	// TMS113 CStage, the message handler has the run time type
+	// CStage, the message handler has the run time type
 	const size_t kMsgHandlerOffset = 0x04;
 	const size_t kIsKindOfIndex = 0x48 / sizeof(void*);
-	const DWORD kInterStageRTTI = 0x00BF2FB4;
-	const DWORD kFieldRTTI = 0x00BF2EA4;
-	const DWORD kLimitedViewVTable = 0x00B1842C;
+#define kInterStageRTTI (Pick<DWORD>(0x00BF2FB4, 0xDA6740))
+#define kFieldRTTI (Pick<DWORD>(0x00BF2EA4, 0xDA6480))
+#define kLimitedViewVTable (Pick<DWORD>(0x00B1842C, 0xcad7e4))
 
 	static int nIndex = kDefaultIndex; // Chosen
 	static const ScreenSize* pCurrent = &kScreenSizes[0]; // In use
@@ -99,7 +115,7 @@ namespace {
 
 	// The area for windows
 	ScreenSize GetWindowArea(const ScreenSize& size, int scale) {
-		return GetUiSize(size, Config::IsScaleWindows ? scale : 1);
+		return GetUiSize(size, scale);
 	}
 
 	template <typename T>
@@ -118,66 +134,59 @@ namespace {
 	static double dCenterY = 300.0;
 	static int nHoleY = 110;
 
-	// Values of windows and layers that are as large as the status bar: notices that rise above it, the two menus of
-	// its buttons, the messages at the lower right and the flashes of HP and MP
-	const DWORD kUiValues[][2] = {
-		{ 0x00531A6F, 0x005331EB },
-		{ 0x0085664D, 0x00856F23 },
-		{ 0x008B13DB, 0x008B17A5 },
-		{ 0x008EFA15, 0x008EFCB6 },
-	};
-	// Values that belong to the map or the whole screen: fades, limited view, mouse cursor, weather, camera and
-	// screenshots. Everything else is placed on the origin of the windows
-	const DWORD kMapValues[][2] = {
-		{ 0x00437647, 0x00437782 },
-		{ 0x0057DB4C, 0x0057E4D8 },
-		{ 0x005CEE56, 0x005CFB90 },
-		{ 0x0066F214, 0x00670F21 },
-		{ 0x0074E132, 0x0074E245 },
-	};
-	// The limits of tooltips and of the IME window of a text box, only while one that belongs to them is placed
-	const DWORD kUiLimits[][2] = {
-		{ 0x004D9453, 0x004D9469 },
-		{ 0x008FF888, 0x008FFEB9 },
-		{ 0x009076C7, 0x009076DA },
-	};
-	// The lowest position of the camera. A larger status bar would hide a player at the bottom of the map
-	const DWORD kCameraBottom = 0x00670F21;
-	const int kBarHeight = 71;
-
-	template <size_t N>
-	bool IsInRange(DWORD address, const DWORD(&ranges)[N][2]) {
-		for (const DWORD(&range)[2] : ranges) {
-			if (address >= range[0] && address <= range[1]) {
-				return true;
-			}
-		}
-		return false;
-	}
-
 	int GetScreenValue(const ScreenValue& value, int width, int height) {
 		return (value.w * width + value.h * height) / 2 + value.offset + value.area * width * height;
 	}
 
+	const ScreenValue* ScreenValues(size_t& count) {
+		return GetScreenValues(count);
+	}
+
+	bool TryReadInt(DWORD address, int& value) {
+		__try {
+			value = *(const int*)address;
+			return true;
+		}
+		__except (EXCEPTION_EXECUTE_HANDLER) {
+			return false;
+		}
+	}
+
 	// Every value is compared first, so another client version is never changed
 	bool CheckScreenValues() {
-		for (const ScreenValue& value : kScreenValues) {
-			__try {
-				if (*(const int*)value.address != value.old) {
-					return false;
-				}
+		size_t count = 0;
+		const ScreenValue* values = ScreenValues(count);
+		for (size_t i = 0; i < count; i++) {
+			const ScreenValue& value = values[i];
+			int actual = 0;
+			if (!TryReadInt(value.address, actual)) {
+				DEBUG(L"CheckScreenValues exception at " + Int2String(value.address));
+				return false;
 			}
-			__except (EXCEPTION_EXECUTE_HANDLER) {
+			if (actual != value.old) {
+				DEBUG(L"CheckScreenValues mismatch at " + Int2String(value.address) + L" expect=" + std::to_wstring(value.old) + L" got=" + std::to_wstring(actual));
 				return false;
 			}
 		}
-		return gDialogCenterX == 400 && gNpcDialogCenterX == 400 && gNpcDialogCenterY == 300;
+		if (!IsV121()) {
+			// TMS113 has these centers in the image itself. TMS121 still has unpacked data there when
+			// GetStartupInfoA is called (they are 400/400/300 by the time the window exists), so for
+			// TMS121 they are only logged when the first stage is set, in set_stage_Hook.
+			if (!(gDialogCenterX == 400 && gNpcDialogCenterX == 400 && gNpcDialogCenterY == 300)) {
+				DEBUG(L"CheckScreenValues dialog centers: " + std::to_wstring(gDialogCenterX) + L"," + std::to_wstring(gNpcDialogCenterX) + L"," + std::to_wstring(gNpcDialogCenterY));
+				return false;
+			}
+		}
+		return true;
 	}
 
 	bool UnprotectScreenValues() {
 		const DWORD kPageSize = 0x1000;
 		DWORD dwLastPage = 0;
-		for (const ScreenValue& value : kScreenValues) {
+		size_t count = 0;
+		const ScreenValue* values = ScreenValues(count);
+		for (size_t i = 0; i < count; i++) {
+			const ScreenValue& value = values[i];
 			// A value can be on two pages
 			for (DWORD address : { value.address, value.address + (DWORD)sizeof(int) - 1 }) {
 				DWORD dwPage = address / kPageSize * kPageSize;
@@ -206,12 +215,12 @@ namespace {
 	void WriteScreenValues(int width, int height) {
 		// Another patch on the same page may have restored its protection
 		UnprotectScreenValues();
-		for (const ScreenValue& value : kScreenValues) {
-			const bool bUi = Config::IsScaleWindows ? !IsInRange(value.address, kMapValues) : IsInRange(value.address, kUiValues);
-			const int scale = bUi ? nScale : 1;
-			*(int*)value.address = GetScreenValue(value, width / scale, height / scale);
+		size_t count = 0;
+		const ScreenValue* values = ScreenValues(count);
+		for (size_t i = 0; i < count; i++) {
+			const ScreenValue& value = values[i];
+			*(int*)value.address = GetScreenValue(value, width, height);
 		}
-		*(int*)kCameraBottom -= kBarHeight * (nScale - 1);
 		FlushInstructionCache(GetCurrentProcess(), nullptr, 0);
 		const ScreenSize area = GetWindowArea(*pCurrent, nScale);
 		gDialogCenterX = area.width / 2;
@@ -223,20 +232,33 @@ namespace {
 	}
 
 	// Weather reads its position from double constants which other code also uses
-	const DWORD kWeatherCenterX[] = { 0x0066F341, 0x0066F3B2 }; // fadd qword ptr [400.0]
-	const DWORD kWeatherCenterY[] = { 0x0066F362 }; // fadd qword ptr [300.0]
+	const DWORD(&WeatherCenterX())[2] { // fadd qword ptr [400.0]
+		static const DWORD values[] = { Pick<DWORD>(0x0066F341, 0x006F6247), Pick<DWORD>(0x0066F3B2, 0x006F62B0) };
+		return values;
+	}
+	const DWORD(&WeatherCenterY())[1] { // fadd qword ptr [300.0]
+		static const DWORD values[] = { Pick<DWORD>(0x0066F362, 0x006F6268) };
+		return values;
+	}
 
 	bool PatchFadd(DWORD address, double& value) {
-		if (*(const WORD*)address != 0x05DC || **(const double**)(address + 2) != value) {
+		if (*(const WORD*)address != 0x05DC) {
+			DEBUG(L"PatchFadd opcode mismatch at " + Int2String(address));
+			return false;
+		}
+		const double current = **(const double**)(address + 2);
+		if (current != value) {
+			DEBUG(L"PatchFadd value mismatch at " + Int2String(address) + L" val=" + std::to_wstring(current));
 			return false;
 		}
 		return WriteCode(address + 2, (DWORD)&value);
 	}
 
 	// The light hole of CField_LimitedView, its y is a byte in the code and doesn't fit
-	static DWORD dwHoleReturn1 = 0x0057E1FE;
-	static DWORD dwHoleReturn2 = 0x0057E390;
-	static DWORD dwHoleReturn3 = 0x0057E4D7;
+	// Set in Resolution::Hook() because Pick must run after ClientVersion::Init
+	static DWORD dwHoleReturn1 = 0;
+	static DWORD dwHoleReturn2 = 0;
+	static DWORD dwHoleReturn3 = 0;
 	__declspec(naked) void LimitedViewHole1() {
 		__asm {
 			add ecx, nHoleY
@@ -265,6 +287,7 @@ namespace {
 
 	bool PatchJump(DWORD address, const BYTE* pOld, size_t size, void* pTarget) {
 		if (memcmp((const void*)address, pOld, size) != 0) {
+			DEBUG(L"PatchJump mismatch at " + Int2String(address) + L" bytes=" + Int2String(*(const DWORD*)address) + L"," + Int2String(*(const DWORD*)(address + 4)));
 			return false;
 		}
 		DWORD dwProtect;
@@ -279,12 +302,12 @@ namespace {
 	}
 
 	bool PatchSpecialFields() {
-		for (DWORD address : kWeatherCenterX) {
+		for (DWORD address : WeatherCenterX()) {
 			if (!PatchFadd(address, dCenterX)) {
 				return false;
 			}
 		}
-		for (DWORD address : kWeatherCenterY) {
+		for (DWORD address : WeatherCenterY()) {
 			if (!PatchFadd(address, dCenterY)) {
 				return false;
 			}
@@ -292,14 +315,14 @@ namespace {
 		const BYTE hole1[] = { 0x83, 0xC1, 0x6E, 0x89, 0x55, 0xD8, 0x8B, 0x10 };
 		const BYTE hole2[] = { 0x83, 0xC0, 0x6E, 0x50, 0x8B, 0x45, 0xC4 };
 		const BYTE hole3[] = { 0x83, 0xC0, 0x6E, 0x57, 0x50, 0x8B, 0x45, 0xC4 };
-		return PatchJump(0x0057E1F6, hole1, sizeof(hole1), LimitedViewHole1) &&
-			PatchJump(0x0057E389, hole2, sizeof(hole2), LimitedViewHole2) &&
-			PatchJump(0x0057E4CF, hole3, sizeof(hole3), LimitedViewHole3);
+		return PatchJump(Pick<DWORD>(0x0057E1F6, 0x005D5E2A), hole1, sizeof(hole1), LimitedViewHole1) &&
+			PatchJump(Pick<DWORD>(0x0057E389, 0x005D5FBD), hole2, sizeof(hole2), LimitedViewHole2) &&
+			PatchJump(Pick<DWORD>(0x0057E4CF, 0x005D6103), hole3, sizeof(hole3), LimitedViewHole3);
 	}
 #pragma endregion
 
 #pragma region Relocate
-	// TMS113 IWzVector2D, a layer is one too
+	// IWzVector2D, a layer is one too
 	namespace Vector {
 		const size_t kPutOriginIndex = 0x64 / sizeof(void*);
 		const size_t kGetRelXIndex = 0x68 / sizeof(void*);
@@ -341,11 +364,23 @@ namespace {
 	// The status bar is one 800x600 block at the bottom center. Its layers hang on this vector instead of
 	// the window origin, so the positions inside the block never change. Kept for the whole session
 	static void* pBarOrigin = nullptr;
-	const size_t kStatusBarLayerOffsets[] = { kWndLayerOffset, 0x818, 0x81C, 0x820, 0x824, 0x918, 0x924, 0x92C, 0x930, 0x934 };
-	static auto PcCreateObject_Vector2D = reinterpret_cast<void(__cdecl*)(const wchar_t* sName, void** ppVector, void* pOuter)>(0x00448DE9);
-	// TMS113 IWzGr2D::Getcenter, adds a reference
-	static auto IWzGr2D__Getcenter = reinterpret_cast<void** (__thiscall*)(void* ecx, void** ppCenter)>(0x004379AC);
-
+	// The status bar layers that call IWzVector2D::Putorigin(GetOrgWindow()) in CUIStatusBar::OnCreate, plus
+	// CWnd::m_pLayer. TMS121: 0x14E0, 0x14E8, 0x14EC, 0x14F0, 0x13C8..0x13D4, 0x14D4 (same order as TMS113:
+	// 0x924, 0x92C, 0x930, 0x934, 0x818..0x824, 0x918). The other layer fields in the object are children of
+	// these (or hang on other origins) and must not be moved.
+	const size_t kStatusBarLayerOffsets113[] = { 0x18, 0x924, 0x92C, 0x930, 0x934, 0x818, 0x81C, 0x820, 0x824, 0x918 };
+	const size_t kStatusBarLayerOffsets121[] = { 0x18, 0x14E0, 0x14E8, 0x14EC, 0x14F0, 0x13C8, 0x13CC, 0x13D0, 0x13D4, 0x14D4 };
+	const size_t* StatusBarLayerOffsets(size_t& count) {
+		if (IsV121()) {
+			count = _countof(kStatusBarLayerOffsets121);
+			return kStatusBarLayerOffsets121;
+		}
+		count = _countof(kStatusBarLayerOffsets113);
+		return kStatusBarLayerOffsets113;
+	}
+#define PcCreateObject_Vector2D (reinterpret_cast<void(__cdecl*)(const wchar_t* sName, void** ppVector, void* pOuter)>(Pick<DWORD>(0x00448DE9, 0x0045269F)))
+	// IWzGr2D::Getcenter, adds a reference
+#define IWzGr2D__Getcenter (reinterpret_cast<void** (__thiscall*)(void* ecx, void** ppCenter)>(Pick<DWORD>(0x004379AC, 0x0043D8BC)))
 	// The block is placed in the UI size, but the origin is the center of the screen
 	void ResetBarOrigin() {
 		if (pBarOrigin != nullptr) {
@@ -391,11 +426,6 @@ namespace {
 		pUiCenter = CreateOrigin();
 		pScreenOrigin = CreateOrigin();
 		ResetOrigins();
-		if (Config::IsScaleWindows) {
-			((IUnknown*)pOrgWindow)->AddRef(); // It is compared by its address, so it must never be freed
-			Gr2D::AddScaledOrigin(pOrgWindow);
-			Gr2D::AddScaledOrigin(pUiCenter);
-		}
 	}
 
 	void** GetOrigin(void* pVector, void** ppResult) {
@@ -404,8 +434,8 @@ namespace {
 		return ppResult;
 	}
 
-	// TMS113 the getter of CWndMan for the origin of the windows, adds a reference
-	static auto CWndMan__GetOrgWindow = reinterpret_cast<void** (__thiscall*)(void* ecx, void** ppOrgWindow)>(0x0048E3BD);
+	// The getter of CWndMan for the origin of the windows, adds a reference
+#define CWndMan__GetOrgWindow (reinterpret_cast<void** (__thiscall*)(void* ecx, void** ppOrgWindow)>(Pick<DWORD>(0x0048E3BD, 0x004A7347)))
 	void** __fastcall GetBuffOrigin(void* ecx, void* edx, void** ppResult) {
 		return pUiCenter != nullptr ? GetOrigin(pUiCenter, ppResult) : IWzGr2D__Getcenter(ecx, ppResult);
 	}
@@ -421,8 +451,10 @@ namespace {
 	}
 
 	bool RedirectOrigins() {
-		return RedirectCall(0x007B7BED, IWzGr2D__Getcenter, GetBuffOrigin) && RedirectCall(0x007B7E98, IWzGr2D__Getcenter, GetBuffOrigin) &&
-			RedirectCall(0x00670074, CWndMan__GetOrgWindow, GetWeatherOrigin) && RedirectCall(0x006701C4, CWndMan__GetOrgWindow, GetWeatherOrigin);
+		return RedirectCall(Pick<DWORD>(0x007B7BED, 0x008953E3), IWzGr2D__Getcenter, GetBuffOrigin) &&
+			RedirectCall(Pick<DWORD>(0x007B7E98, 0x0089568E), IWzGr2D__Getcenter, GetBuffOrigin) &&
+			RedirectCall(Pick<DWORD>(0x00670074, 0x006F6F7B), CWndMan__GetOrgWindow, GetWeatherOrigin) &&
+			RedirectCall(Pick<DWORD>(0x006701C4, 0x006F70CB), CWndMan__GetOrgWindow, GetWeatherOrigin);
 	}
 
 	void AttachStatusBar(void* pStatusBar) {
@@ -434,8 +466,10 @@ namespace {
 			ResetBarOrigin();
 			Gr2D::AddScaledOrigin(pBarOrigin);
 		}
-		for (size_t offset : kStatusBarLayerOffsets) {
-			void* pLayer = Field<void*>(pStatusBar, offset);
+		size_t count = 0;
+		const size_t* pOffsets = StatusBarLayerOffsets(count);
+		for (size_t i = 0; i < count; i++) {
+			void* pLayer = Field<void*>(pStatusBar, pOffsets[i]);
 			if (pLayer != nullptr) {
 				Vector::SetOrigin(pLayer, pBarOrigin);
 				Gr2D::SetLayerScaled(pLayer, true); // The client may have looked for a window before the origin was set
@@ -443,7 +477,7 @@ namespace {
 		}
 	}
 
-	// TMS113 CUIStatusBar::CUIStatusBar
+	// CUIStatusBar::CUIStatusBar
 	static void* (__thiscall* _CUIStatusBar__ctor)(void* ecx) = nullptr;
 	void* __fastcall CUIStatusBar__ctor_Hook(void* ecx, void* edx) {
 		void* pStatusBar = _CUIStatusBar__ctor(ecx);
@@ -469,7 +503,7 @@ namespace {
 		{ -1, 97, 286, 146 },
 	};
 
-	// TMS113 void __thiscall CWnd::CreateWnd(void *this, int l, int t, int w, int h, int z, int bScreenCoord, void *pData, int bSetFocus)
+	// void __thiscall CWnd::CreateWnd(void *this, int l, int t, int w, int h, int z, int bScreenCoord, void *pData, int bSetFocus)
 	static void(__thiscall* _CWnd__CreateWnd)(void* ecx, int l, int t, int w, int h, int z, int bScreenCoord, void* pData, int bSetFocus) = nullptr;
 	void __fastcall CWnd__CreateWnd_Hook(void* ecx, void* edx, int l, int t, int w, int h, int z, int bScreenCoord, void* pData, int bSetFocus) {
 		const ScreenSize area = GetWindowArea(*pCurrent, nScale);
@@ -521,11 +555,10 @@ namespace {
 
 	// The notice at the top gets its width when it is created. The text is kept to create it again
 	static char* pNoticeText = nullptr; // The client's ZXString, only a pointer with a reference count
-	static auto ZXString__Assign = reinterpret_cast<char** (__thiscall*)(char** ecx, char* const* pSource)>(0x00419048);
-	static auto CreateSlideNotice = reinterpret_cast<void(__cdecl*)()>(0x00A490FB);
-	static auto CWnd__CloseWnd = reinterpret_cast<void(__thiscall*)(void* ecx)>(0x009FBFE0);
-
-	// TMS113 void __thiscall CSlideNotice::SetText(void *this, ZXString<char> sText), releases the text
+#define ZXString__Assign (reinterpret_cast<char** (__thiscall*)(char** ecx, char* const* pSource)>(Pick<DWORD>(0x00419048, 0x0041B333)))
+#define CreateSlideNotice (reinterpret_cast<void(__cdecl*)()>(Pick<DWORD>(0x00A490FB, 0x00BC44B7)))
+#define CWnd__CloseWnd (reinterpret_cast<void(__thiscall*)(void* ecx)>(Pick<DWORD>(0x009FBFE0, 0x00B6B7C8)))
+	// void __thiscall CSlideNotice::SetText(void *this, ZXString<char> sText), releases the text
 	static void(__thiscall* _CSlideNotice__SetText)(void* ecx, char* sText) = nullptr;
 	void __fastcall CSlideNotice__SetText_Hook(void* ecx, void* edx, char* sText) {
 		ZXString__Assign(&pNoticeText, &sText);
@@ -549,14 +582,13 @@ namespace {
 			_CSlideNotice__SetText(gSlideNotice, sText);
 		}
 	}
-
-	static auto CTemporaryStatView__AdjustPosition = reinterpret_cast<void(__thiscall*)(void* ecx)>(0x007B66C3);
-	static auto CUIScreenMsg__AdjustPosition = reinterpret_cast<void(__thiscall*)(void* ecx)>(0x008B13B0);
-	static auto StateWindow__Show = reinterpret_cast<void(__thiscall*)(void* ecx, int bShow)>(0x00738474);
-	static auto CWnd__GetAbsLeft = reinterpret_cast<int(__thiscall*)(void* pMsgHandler)>(0x009FC2E4);
-	static auto CWnd__GetAbsTop = reinterpret_cast<int(__thiscall*)(void* pMsgHandler)>(0x009FC366);
-	static auto CWnd__MoveWnd = reinterpret_cast<void(__thiscall*)(void* ecx, int l, int t)>(0x00498412);
-
+#define CTemporaryStatView__AdjustPosition (reinterpret_cast<void(__thiscall*)(void* ecx)>(Pick<DWORD>(0x007B66C3, 0x00893E68)))
+#define CUIScreenMsg__AdjustPosition (reinterpret_cast<void(__thiscall*)(void* ecx)>(Pick<DWORD>(0x008B13B0, 0x009D3D41)))
+// CRadioManager::ShowUI: creates the CUIRadio window when shown, destroys it when hidden
+#define RadioManager__ShowUI (reinterpret_cast<void(__thiscall*)(void* ecx, int bShow)>(Pick<DWORD>(0x00738474, 0x007E618F)))
+#define CWnd__GetAbsLeft (reinterpret_cast<int(__thiscall*)(void* pMsgHandler)>(Pick<DWORD>(0x009FC2E4, 0x00B6BAD3)))
+#define CWnd__GetAbsTop (reinterpret_cast<int(__thiscall*)(void* pMsgHandler)>(Pick<DWORD>(0x009FC366, 0x00B6BB55)))
+#define CWnd__MoveWnd (reinterpret_cast<void(__thiscall*)(void* ecx, int l, int t)>(Pick<DWORD>(0x00498412, 0x004B2589)))
 	// The buff icons are drawn and clicked at the same place: both use the screen width
 	void AdjustBuffs() {
 		if (gWvsContext != nullptr) {
@@ -604,7 +636,7 @@ namespace {
 	// The client opens a window where it was closed, without a check. The size of the window isn't known before it is open,
 	// so the first time after a change it is moved into the screen in the next update, before it is drawn. After that the
 	// player may put it partly outside again. The positions in the registry can be from another screen size as well
-	static bool isPositionChecked[kSavedCount] = {};
+	static bool isPositionChecked[kMaxSavedCount] = {};
 	struct OpenedPosition {
 		int index;
 		int x;
@@ -618,7 +650,7 @@ namespace {
 		}
 	}
 
-	// TMS113 void __thiscall CConfig::GetUIWndPos(void *this, int index, int *pX, int *pY, int *pOption)
+	// void __thiscall CConfig::GetUIWndPos(void *this, int index, int *pX, int *pY, int *pOption) (TMS113)
 	static void(__thiscall* _CConfig__GetUIWndPos)(void* ecx, int index, int* pX, int* pY, int* pOption) = nullptr;
 	void __fastcall CConfig__GetUIWndPos_Hook(void* ecx, void* edx, int index, int* pX, int* pY, int* pOption) {
 		_CConfig__GetUIWndPos(ecx, index, pX, pY, pOption);
@@ -629,6 +661,15 @@ namespace {
 	static void(__thiscall* _CConfig__GetUIWndPosText)(void* ecx, int index, int* pX, int* pY, int* pOption, void* pText) = nullptr;
 	void __fastcall CConfig__GetUIWndPosText_Hook(void* ecx, void* edx, int index, int* pX, int* pY, int* pOption, void* pText) {
 		_CConfig__GetUIWndPosText(ecx, index, pX, pY, pOption, pText);
+		if (index == 6) {
+			AddOpenedPosition(index, *pX, *pY);
+		}
+	}
+
+	// TMS121 merges the two functions into one that only handles index 6
+	static void(__thiscall* _CConfig__GetUIWndPos121)(void* ecx, int index, int* pX, int* pY, int* pOption, void* pText) = nullptr;
+	void __fastcall CConfig__GetUIWndPos121_Hook(void* ecx, void* edx, int index, int* pX, int* pY, int* pOption, void* pText) {
+		_CConfig__GetUIWndPos121(ecx, index, pX, pY, pOption, pText);
 		if (index == 6) {
 			AddOpenedPosition(index, *pX, *pY);
 		}
@@ -687,8 +728,14 @@ namespace {
 			}
 		}
 		if (gWvsContext != nullptr) {
-			for (size_t offset : kStateIconOffsets) {
-				void* pLayer = Field<void*>(gWvsContext, offset);
+			// The party search remocon layers. TMS121 positions them at creation from the current screen
+			// width (get_screen_width() - 3 - width), so only the ones created before the change are moved
+			const size_t kStateIconOffsets113[] = { 0x2F24, 0x2F28 };
+			const size_t kStateIconOffsets121[] = { 0x3588, 0x358C };
+			const size_t* pStateIconOffsets = IsV121() ? kStateIconOffsets121 : kStateIconOffsets113;
+			const size_t nStateIconOffsets = IsV121() ? _countof(kStateIconOffsets121) : _countof(kStateIconOffsets113);
+			for (size_t i = 0; i < nStateIconOffsets; i++) {
+				void* pLayer = Field<void*>(gWvsContext, pStateIconOffsets[i]);
 				int x = 0;
 				int y = 0;
 				if (pLayer != nullptr && Vector::GetRelPos(pLayer, x, y)) {
@@ -699,17 +746,16 @@ namespace {
 		if (gScreenMsg != nullptr) {
 			CUIScreenMsg__AdjustPosition(gScreenMsg);
 		}
-		// The client makes this window again in the same way after it changes
-		if (gStateWindow != nullptr && Field<void*>(gStateWindow, 0x08) != nullptr) {
-			StateWindow__Show(gStateWindow, FALSE);
-			StateWindow__Show(gStateWindow, TRUE);
+		// The radio window positions itself at creation, so re-create it at the new size. The manager
+		// has the same layout in both versions: byte +0x08 is m_bPlaying, the ZRef<CUIRadio> is at +0x24
+		if (gRadioManager != nullptr && Field<DWORD>(gRadioManager, 0x08) != 0) {
+			RadioManager__ShowUI(gRadioManager, FALSE);
+			RadioManager__ShowUI(gRadioManager, TRUE);
 		}
 	}
-
-	static auto CMapLoadable__RestoreViewRange = reinterpret_cast<void(__thiscall*)(void* ecx)>(0x00670D82);
-	static auto CMapLoadable__ReloadBack = reinterpret_cast<void(__thiscall*)(void* ecx)>(0x0067308F);
-	static auto CMapLoadable__TransientLayer_Clear = reinterpret_cast<void(__thiscall*)(void* ecx)>(0x00670B06);
-
+#define CMapLoadable__RestoreViewRange (reinterpret_cast<void(__thiscall*)(void* ecx)>(Pick<DWORD>(0x00670D82, 0x006F7C50)))
+#define CMapLoadable__ReloadBack (reinterpret_cast<void(__thiscall*)(void* ecx)>(Pick<DWORD>(0x0067308F, 0x006FA3B7)))
+#define CMapLoadable__TransientLayer_Clear (reinterpret_cast<void(__thiscall*)(void* ecx)>(Pick<DWORD>(0x00670B06, 0x006F7746)))
 	// Camera limits and the number of background tiles depend on the screen size
 	void ReloadField(void* pStage) {
 		if (Field<void*>(pStage, kPropFieldOffset) == nullptr) {
@@ -722,7 +768,7 @@ namespace {
 #pragma endregion
 
 #pragma region Mouse
-	// TMS113 int __thiscall CInputSystem::GetCursorPos(void *this, POINT *pPoint). Without a mouse device it is the position
+	// int __thiscall CInputSystem::GetCursorPos(void *this, POINT *pPoint). Without a mouse device it is the position
 	// in the window, which is smaller than the screen size if the monitor is too small
 	static int(__thiscall* _CInputSystem__GetCursorPos)(void* ecx, POINT* pPoint) = nullptr;
 	int __fastcall CInputSystem__GetCursorPos_Hook(void* ecx, void* edx, POINT* pPoint) {
@@ -733,9 +779,9 @@ namespace {
 		return ret;
 	}
 
-	// TMS113 int __thiscall CInputSystem::SetCursorPos(void *this, int x, int y)
+	// int __thiscall CInputSystem::SetCursorPos(void *this, int x, int y)
 	static int(__thiscall* _CInputSystem__SetCursorPos)(void* ecx, int x, int y) = nullptr;
-	static auto CInputSystem__SetCursorVectorPos = reinterpret_cast<void(__thiscall*)(void* ecx, int x, int y)>(0x005CEFE7);
+#define CInputSystem__SetCursorVectorPos (reinterpret_cast<void(__thiscall*)(void* ecx, int x, int y)>(Pick<DWORD>(0x005CEFE7, 0x0063C36A)))
 	int __fastcall CInputSystem__SetCursorPos_Hook(void* ecx, void* edx, int x, int y) {
 		if (Field<void*>(ecx, kMouseDeviceOffset) != nullptr) {
 			return _CInputSystem__SetCursorPos(ecx, x, y);
@@ -749,7 +795,7 @@ namespace {
 		return ClientToScreen(hWnd, &point) && SetCursorPos(point.x, point.y);
 	}
 
-	// TMS113 int __thiscall CWndMan::TranslateMessage(void *this, unsigned int *msg, unsigned int *wParam, int *lParam, int *plResult)
+	// int __thiscall CWndMan::TranslateMessage(void *this, unsigned int *msg, unsigned int *wParam, int *lParam, int *plResult)
 	static int(__thiscall* _CWndMan__TranslateMessage)(void* ecx, UINT* msg, WPARAM* wParam, LPARAM* lParam, LRESULT* plResult) = nullptr;
 	int __fastcall CWndMan__TranslateMessage_Hook(void* ecx, void* edx, UINT* msg, WPARAM* wParam, LPARAM* lParam, LRESULT* plResult) {
 		if (*msg >= WM_MOUSEFIRST && *msg <= WM_MOUSEWHEEL) {
@@ -793,27 +839,44 @@ namespace {
 		if (pCurrent == &size) {
 			return true;
 		}
-		if (gGr2D == nullptr || gWndMan == nullptr || !Gr2D::Hook(gGr2D) || !Gr2D::SetScreenSize(gGr2D, size.width, size.height)) {
+		DEBUG(L"SetScreenSize " + std::to_wstring(size.width) + L"x" + std::to_wstring(size.height) + L" from " + std::to_wstring(pCurrent->width));
+		if (gGr2D == nullptr || gWndMan == nullptr) {
+			DEBUG(L"SetScreenSize: null singleton");
+			return false;
+		}
+		if (!Gr2D::Hook(gGr2D)) {
+			DEBUG(L"SetScreenSize: Gr2D::Hook failed");
+			return false;
+		}
+		if (!Gr2D::SetScreenSize(gGr2D, size.width, size.height)) {
+			DEBUG(L"SetScreenSize: Gr2D::SetScreenSize failed");
 			return false;
 		}
 		const ScreenSize old = *pCurrent;
 		pCurrent = &size;
-		nScale = UiScale::IsHooked() && Gr2D::HookScale(gGr2D) ? size.scale : 1;
+		nScale = 1;
 		Gr2D::SetScale(nScale);
 		WriteScreenValues(size.width, size.height);
+		DEBUG(L"SetScreenSize: screen values written");
 		Field<int>(gWndMan, kWndWidthOffset) = size.width;
 		Field<int>(gWndMan, kWndHeightOffset) = size.height;
 		ResetOrgWindow();
+		DEBUG(L"SetScreenSize: org window reset");
 		ResetOrigins();
+		DEBUG(L"SetScreenSize: origins reset");
 		ResetBarOrigin();
+		DEBUG(L"SetScreenSize: bar origin reset");
 		QuickSlot::AdjustPosition(gStatusBar);
 		RefreshWindows();
+		DEBUG(L"SetScreenSize: windows refreshed");
 		AdjustBuffs();
+		DEBUG(L"SetScreenSize: buffs adjusted");
 		if (gInputSystem != nullptr) {
 			// Same relative position, the old one may be outside
 			CInputSystem__SetCursorVectorPos(gInputSystem, MulDiv(Field<int>(gInputSystem, kCursorXOffset), size.width, old.width),
 				MulDiv(Field<int>(gInputSystem, kCursorYOffset), size.height, old.height));
 		}
+		DEBUG(L"SetScreenSize applied");
 		return true;
 	}
 
@@ -830,36 +893,45 @@ namespace {
 		return true;
 	}
 
-	// TMS113 void __cdecl set_stage(void *pStage, void *pParam)
+	// void __cdecl set_stage(void *pStage, void *pParam)
 	static void(__cdecl* _set_stage)(void* pStage, void* pParam) = nullptr;
 	void __cdecl set_stage_Hook(void* pStage, void* pParam) {
 		if (pStage != nullptr && !IsKindOf(pStage, kInterStageRTTI)) {
+			const bool bField = IsKindOf(pStage, kFieldRTTI);
+			static bool bCheckedCenters = false;
+			if (!bCheckedCenters) {
+				bCheckedCenters = true;
+				// TMS121: the deferred check of CheckScreenValues, see the comment there
+				DEBUG(L"set_stage centers=" + std::to_wstring(gDialogCenterX) + L"," + std::to_wstring(gNpcDialogCenterX) + L"," + std::to_wstring(gNpcDialogCenterY));
+			}
+			DEBUG(L"set_stage pStage=" + Int2String((ULONG_PTR)pStage) + L" field=" + std::to_wstring(bField) + L" index=" + std::to_wstring(nIndex) + L" bHooked=" + std::to_wstring(Resolution::IsHooked()));
 			Load();
 			bPending = false;
-			if (gGr2D != nullptr && UiScale::IsHooked()) {
-				Gr2D::HookScale(gGr2D); // Before the first window, so that every one of them is known
-			}
 			if (gGr2D != nullptr) {
 				CreateOrigins();
 			}
 			// The artwork of login, cash shop and auction is made for 800x600
-			if (!(IsKindOf(pStage, kFieldRTTI) ? SetFieldScreenSize(kScreenSizes[nIndex]) : SetScreenSize(kScreenSizes[0]))) {
+			if (!(bField ? SetFieldScreenSize(kScreenSizes[nIndex]) : SetScreenSize(kScreenSizes[0]))) {
 				DEBUG(L"Unable to change the resolution");
 			}
 		}
+		DEBUG(L"set_stage: calling original");
 		_set_stage(pStage, pParam);
+		DEBUG(L"set_stage: original returned");
 	}
 
-	// TMS113 void __thiscall CWvsApp::CallUpdate(void *this, int tCurTime)
+	// void __thiscall CWvsApp::CallUpdate(void *this, int tCurTime)
 	static void(__thiscall* _CWvsApp__CallUpdate)(void* ecx, int tCurTime) = nullptr;
 	void __fastcall CWvsApp__CallUpdate_Hook(void* ecx, void* edx, int tCurTime) {
-		UiScale::InputScope scope(false); // A dialog runs its own loop inside of a click
 		// Not in the combo box event, because the windows are moved
 		if (bPending) {
 			void* pStage = gStage;
 			bPending = false;
+			const bool bField = pStage != nullptr && IsKindOf(pStage, kFieldRTTI);
+			DEBUG(L"CallUpdate pending: stage=" + Int2String((ULONG_PTR)pStage) + L" field=" + std::to_wstring(bField) + L" nIndex=" + std::to_wstring(nIndex) + L" cur=" + std::to_wstring(pCurrent->width) +
+				(bField ? (L" vtable=" + Int2String(*(DWORD*)pStage)) : std::wstring()));
 			// The darkness of CField_LimitedView is made only when the player enters, so it waits for the next map
-			if (pStage != nullptr && IsKindOf(pStage, kFieldRTTI) && *(DWORD*)pStage != kLimitedViewVTable && pCurrent != &kScreenSizes[nIndex]) {
+			if (bField && *(DWORD*)pStage != kLimitedViewVTable && pCurrent != &kScreenSizes[nIndex]) {
 				if (SetFieldScreenSize(kScreenSizes[nIndex])) {
 					ReloadField(pStage);
 				}
@@ -875,40 +947,91 @@ namespace {
 }
 
 namespace Resolution {
+	static bool bHooked = false;
+
 	bool Hook() {
+		DEBUG(L"Resolution::Hook version=" + std::to_wstring((int)ClientVersion::Get()));
+		dwHoleReturn1 = Pick<DWORD>(0x0057E1FE, 0x005D5E32);
+		dwHoleReturn2 = Pick<DWORD>(0x0057E390, 0x005D5FC4);
+		dwHoleReturn3 = Pick<DWORD>(0x0057E4D7, 0x005D610B);
 		if (!CheckScreenValues()) {
 			DEBUG(L"Unable to match the screen size values of the client");
 			return false;
 		}
 		const BYTE positionCode[] = { 0x8B, 0x44, 0x24, 0x04, 0x8B, 0x94, 0x81, 0x20, 0x01, 0x00, 0x00 };
 		const BYTE positionTextCode[] = { 0x55, 0x8B, 0xEC, 0x83, 0x7D, 0x08, 0x06 };
-		if (memcmp((void*)0x004A693C, positionCode, sizeof(positionCode)) != 0 ||
-			memcmp((void*)0x004A696C, positionTextCode, sizeof(positionTextCode)) != 0) {
+		// TMS121 merged GetUIWndPos and GetUIWndPosText into one function with the text signature
+		if (IsV121()) {
+			if (memcmp((void*)0x004C21B6, positionTextCode, sizeof(positionTextCode)) != 0) {
+				DEBUG(L"Resolution: position code mismatch");
+				return false;
+			}
+		}
+		else {
+			if (memcmp((void*)0x004A693C, positionCode, sizeof(positionCode)) != 0 ||
+				memcmp((void*)0x004A696C, positionTextCode, sizeof(positionTextCode)) != 0) {
+				DEBUG(L"Resolution: position code mismatch");
+				return false;
+			}
+		}
+		if (!UnprotectScreenValues()) {
+			DEBUG(L"Resolution: UnprotectScreenValues failed");
 			return false;
 		}
-		if (!UnprotectScreenValues() || !PatchSpecialFields() || !RedirectOrigins()) {
+		if (!PatchSpecialFields()) {
+			DEBUG(L"Resolution: PatchSpecialFields failed");
 			return false;
 		}
-		SADDR(&_set_stage, 0x0077CE89);
-		SADDR(&_CWvsApp__CallUpdate, 0x00A143D4);
-		SADDR(&_CWndMan__TranslateMessage, 0x00A0327E);
-		SADDR(&_CInputSystem__SetCursorPos, 0x005CF7AD);
-		SADDR(&_CInputSystem__GetCursorPos, 0x005CF2AE);
-		SADDR(&_CUIStatusBar__ctor, 0x008E090C);
-		SADDR(&_CWnd__CreateWnd, 0x009FA403);
-		SADDR(&_CSlideNotice__SetText, 0x007E32E7);
-		SADDR(&_CConfig__GetUIWndPos, 0x004A693C);
-		SADDR(&_CConfig__GetUIWndPosText, 0x004A696C);
-		return SHOOK(true, &_set_stage, set_stage_Hook) &&
-			SHOOK(true, &_CUIStatusBar__ctor, CUIStatusBar__ctor_Hook) &&
-			SHOOK(true, &_CWnd__CreateWnd, CWnd__CreateWnd_Hook) &&
-			SHOOK(true, &_CSlideNotice__SetText, CSlideNotice__SetText_Hook) &&
-			SHOOK(true, &_CConfig__GetUIWndPos, CConfig__GetUIWndPos_Hook) &&
-			SHOOK(true, &_CConfig__GetUIWndPosText, CConfig__GetUIWndPosText_Hook) &&
-			SHOOK(true, &_CWvsApp__CallUpdate, CWvsApp__CallUpdate_Hook) &&
-			SHOOK(true, &_CWndMan__TranslateMessage, CWndMan__TranslateMessage_Hook) &&
-			SHOOK(true, &_CInputSystem__SetCursorPos, CInputSystem__SetCursorPos_Hook) &&
-			SHOOK(true, &_CInputSystem__GetCursorPos, CInputSystem__GetCursorPos_Hook);
+		if (!RedirectOrigins()) {
+			DEBUG(L"Resolution: RedirectOrigins failed");
+			return false;
+		}
+		DEBUG(L"Resolution: code patched");
+		SADDR(&_set_stage, Pick<DWORD>(0x0077CE89, 0x00844D89));
+		SADDR(&_CWvsApp__CallUpdate, Pick<DWORD>(0x00A143D4, 0x00B8812D));
+		SADDR(&_CWndMan__TranslateMessage, Pick<DWORD>(0x00A0327E, 0x00B743E0));
+		SADDR(&_CInputSystem__SetCursorPos, Pick<DWORD>(0x005CF7AD, 0x0063CB45));
+		SADDR(&_CInputSystem__GetCursorPos, Pick<DWORD>(0x005CF2AE, 0x0063C638));
+		SADDR(&_CUIStatusBar__ctor, Pick<DWORD>(0x008E090C, 0x00A116FD));
+		SADDR(&_CWnd__CreateWnd, Pick<DWORD>(0x009FA403, 0x00B69B90));
+		SADDR(&_CSlideNotice__SetText, Pick<DWORD>(0x007E32E7, 0x008D0F38));
+		if (IsV121()) {
+			SADDR(&_CConfig__GetUIWndPos121, 0x004C21B6);
+		}
+		else {
+			SADDR(&_CConfig__GetUIWndPos, 0x004A693C);
+			SADDR(&_CConfig__GetUIWndPosText, 0x004A696C);
+		}
+		bool bResult = true;
+		auto Hook = [&bResult](auto** ppFunc, void* pDetour, const wchar_t* name) {
+			const bool bOk = SHOOK(true, ppFunc, pDetour) != FALSE;
+			if (!bOk) {
+				DEBUG(std::wstring(L"Resolution: SHOOK failed ") + name);
+			}
+			bResult = bResult && bOk;
+		};
+		Hook(&_set_stage, set_stage_Hook, L"set_stage");
+		Hook(&_CUIStatusBar__ctor, CUIStatusBar__ctor_Hook, L"CUIStatusBar::ctor");
+		Hook(&_CWnd__CreateWnd, CWnd__CreateWnd_Hook, L"CWnd::CreateWnd");
+		Hook(&_CSlideNotice__SetText, CSlideNotice__SetText_Hook, L"CSlideNotice::SetText");
+		Hook(&_CWvsApp__CallUpdate, CWvsApp__CallUpdate_Hook, L"CWvsApp::CallUpdate");
+		Hook(&_CWndMan__TranslateMessage, CWndMan__TranslateMessage_Hook, L"CWndMan::TranslateMessage");
+		Hook(&_CInputSystem__SetCursorPos, CInputSystem__SetCursorPos_Hook, L"CInputSystem::SetCursorPos");
+		Hook(&_CInputSystem__GetCursorPos, CInputSystem__GetCursorPos_Hook, L"CInputSystem::GetCursorPos");
+		if (IsV121()) {
+			Hook(&_CConfig__GetUIWndPos121, CConfig__GetUIWndPos121_Hook, L"CConfig::GetUIWndPos121");
+		}
+		else {
+			Hook(&_CConfig__GetUIWndPos, CConfig__GetUIWndPos_Hook, L"CConfig::GetUIWndPos");
+			Hook(&_CConfig__GetUIWndPosText, CConfig__GetUIWndPosText_Hook, L"CConfig::GetUIWndPosText");
+		}
+		bHooked = bResult;
+		DEBUG(L"Resolution: hooked=" + std::to_wstring(bHooked));
+		return bHooked;
+	}
+
+	bool IsHooked() {
+		return bHooked;
 	}
 
 	int GetCount() {
@@ -944,10 +1067,6 @@ namespace Resolution {
 		return pCurrent->height / nScale;
 	}
 
-	bool IsWindowsScaled() {
-		return Config::IsScaleWindows && nScale > 1;
-	}
-
 	int GetWindowAreaWidth() {
 		return GetWindowArea(*pCurrent, nScale).width;
 	}
@@ -956,16 +1075,8 @@ namespace Resolution {
 		return GetWindowArea(*pCurrent, nScale).height;
 	}
 
-	void SetUiLimits(bool bUi) {
-		const int scale = bUi || Config::IsScaleWindows ? nScale : 1;
-		for (const ScreenValue& value : kScreenValues) {
-			if (IsInRange(value.address, kUiLimits)) {
-				*(int*)value.address = GetScreenValue(value, pCurrent->width / scale, pCurrent->height / scale);
-			}
-		}
-	}
-
 	void Select(int index) {
+		DEBUG(L"Resolution::Select index=" + std::to_wstring(index) + L" nIndex=" + std::to_wstring(nIndex));
 		if (index < 0 || index >= GetCount() || index == nIndex) {
 			return;
 		}

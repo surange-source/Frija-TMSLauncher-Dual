@@ -1,6 +1,7 @@
 #pragma once
 
-// Damage numbers, separate for the player and for everyone else, TMS113 only
+// Damage numbers, separate for the player and for everyone else
+// TODO: disabled - Hook()/AddOptions() are not injected in Hook.cpp, so Effect_HP/Effect_Miss stay unhooked and the client shows its own numbers
 namespace DamageNumber {
 	enum Owner {
 		kSelf,

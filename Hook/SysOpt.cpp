@@ -4,6 +4,7 @@
 #include "ResMan.h"
 #include "SkillEffect.h"
 #include "SysOpt.h"
+#include "Resources/ClientVersion.h"
 
 namespace {
 	// UI2.wz, the original one is UI/UIWindow.img/SysOpt/backgrnd
@@ -91,25 +92,76 @@ namespace {
 	const int kMaxTextRight = 277;
 	const int kTextY = 2; // From the top of the slider
 
-	// TMS113 CCtrlSlider
+	// CCtrlSlider
 	const size_t kSliderObjectSize = 0x64;
-	const size_t kDrawRectangleIndex = 35; // IWzCanvas
-	const ULONG_PTR kDrawSlot = 0x00B1F620; // CWnd::Draw in the vtable of CUISysOpt
-	const ULONG_PTR kDraw = 0x009FC421;
-
-	// TMS113 CCtrlCheckBox
+	const size_t kDrawRectangleIndex = 35; // IWzCanvas, the same in both versions
+	// CCtrlCheckBox
 	const size_t kCheckObjectSize = 0x6C;
-	// TMS113 CCtrlComboBox
+	// CCtrlComboBox
 	const size_t kComboObjectSize = 0x108;
-	const size_t kComboSelectOffset = 0x68;
-	const size_t kCreateCtrlIndex = 8;
-	// TMS113 CWnd
-	const size_t kBackgroundOffset = 0x60;
-	const size_t kBackgroundOriginOffset = 0x38;
+	const size_t kComboSelectOffset = 0x68; // m_nSelect, the same in both versions
 
-	const ULONG_PTR kCreateDlgCall = 0x00800221; // In CUISysOpt::CUISysOpt
-	const ULONG_PTR kButtonYAddress = 0x009B4A50; // In CUISysOpt::OnCreate
-	const ULONG_PTR kAllocator = 0x00BF5D00;
+	// The client addresses and CWnd field offsets that differ per version; the code below is shared
+	struct SysAddresses {
+		ULONG_PTR dwDrawSlot; // CWnd::Draw in the vtable of CUISysOpt
+		ULONG_PTR dwDraw; // CWnd::Draw
+		size_t nCreateCtrlIndex; // The CreateCtrl slot of a control
+		size_t nBackgroundOffset; // CWnd
+		size_t nBackgroundOriginOffset; // CWnd
+		ULONG_PTR dwCreateDlgCall; // In CUISysOpt::CUISysOpt
+		ULONG_PTR dwButtonYAddress; // In CUISysOpt::OnCreate
+		ULONG_PTR dwAllocator;
+		ULONG_PTR dwOnCreate;
+		ULONG_PTR dwOnChildNotify;
+		ULONG_PTR dwSetRet;
+		ULONG_PTR dwDtor;
+		ULONG_PTR dwZAllocExAlloc;
+		ULONG_PTR dwComboAssign;
+		ULONG_PTR dwComboRelease;
+		ULONG_PTR dwComboParamCtor;
+		ULONG_PTR dwComboParamDtorFont;
+		ULONG_PTR dwComboCtor;
+		ULONG_PTR dwComboAddItem;
+		ULONG_PTR dwComboSetSelect;
+		ULONG_PTR dwSliderAssign;
+		ULONG_PTR dwSliderRelease;
+		ULONG_PTR dwSliderCtor;
+		ULONG_PTR dwSliderSetRange;
+		ULONG_PTR dwSliderSetPos;
+		ULONG_PTR dwCheckAssign;
+		ULONG_PTR dwCheckRelease;
+		ULONG_PTR dwCheckParamCtor;
+		ULONG_PTR dwCheckParamDtor;
+		ULONG_PTR dwCheckCtor;
+		ULONG_PTR dwCheckSetChecked;
+		ULONG_PTR dwGetCanvas;
+		ULONG_PTR dwInvalidateRect;
+		ULONG_PTR dwCreateWnd;
+		ULONG_PTR dwCanvasGetWidth; // TMS113 thunk; TMS121 uses the vtable slot
+		ULONG_PTR dwCanvasGetHeight;
+	};
+	const SysAddresses kSys113 = {
+		0x00B1F620, 0x009FC421, 8, 0x60, 0x38,
+		0x00800221, 0x009B4A50, 0x00BF5D00,
+		0x009B45FC, 0x009B4CDE, 0x009B4D90, 0x00800266,
+		0x00402D35, 0x00474A9F, 0x00474C92, 0x004715C1, 0x004030AF, 0x004D14D0, 0x004D4091, 0x004D4640,
+		0x009BA41B, 0x008020D9, 0x004E8BFD, 0x004E9C3D, 0x004E9C07,
+		0x00474AED, 0x00474CA8, 0x0046BAA3, 0x0046CFE9, 0x0046BB3B, 0x004CE6E5,
+		0x00427A28, 0x009FC3E8, 0x009FA403, 0x0040A090, 0x0040A0B7,
+	};
+	const SysAddresses kSys121 = {
+		0x00CB5910, 0x00B6BC10, 9, 0x78, 0x40,
+		0x008F4DD7, 0x00B10A7D, 0x00DA9B80,
+		0x00B10620, 0x00B10D11, 0x00B10DC3, 0x008F4E1C,
+		0x004030BB, 0x0048A95B, 0x0048AE45, 0x004872AF, 0x004033EA, 0x004F2A6C, 0x004F565A, 0x004F5C0B,
+		0x00B172E7, 0x008F72F2, 0x0050C552, 0x0050D592, 0x0050D55C,
+		0x0048A9A9, 0x0048AE5B, 0x0047F80D, 0x00480D6E, 0x0047F8A5, 0x004EF7B9,
+		0x0042B727, 0x00B6BBD7, 0x00B69B90, 0, 0,
+	};
+	// An unknown version uses the TMS113 addresses and fails every check below
+	const SysAddresses& Addresses() {
+		return ClientVersion::Get() == ClientVersion::Id::V121 ? kSys121 : kSys113;
+	}
 
 	template <typename T>
 	T& Field(void* pObject, size_t offset) {
@@ -128,7 +180,7 @@ namespace {
 	};
 
 	struct ComboParam {
-		DWORD data[0x13]; // The last member is a string
+		DWORD data[0x15]; // The last member is a string; TMS121's CREATEPARAM is larger
 	};
 
 	struct CheckParam {
@@ -140,30 +192,51 @@ namespace {
 		DWORD data2[2];
 	};
 
-	static auto ZAllocEx__Alloc = reinterpret_cast<void*(__thiscall*)(void* ecx, size_t size)>(0x00402D35);
-	static auto ZRef__Assign = reinterpret_cast<void*(__thiscall*)(void* ecx, void* pCombo)>(0x00474A9F);
-	static auto ZRef__Release = reinterpret_cast<void(__thiscall*)(void* ecx)>(0x00474C92);
-	static auto ComboParam__ctor = reinterpret_cast<void*(__thiscall*)(void* ecx)>(0x004715C1);
-	static auto ComboParam__dtorFont = reinterpret_cast<void(__thiscall*)(void* ecx)>(0x004030AF);
-	static auto CCtrlComboBox__ctor = reinterpret_cast<void*(__thiscall*)(void* ecx)>(0x004D14D0);
-	static auto CCtrlComboBox__AddItem = reinterpret_cast<void(__thiscall*)(void* ecx, const char* text, DWORD data)>(0x004D4091);
-	static auto CCtrlComboBox__SetSelect = reinterpret_cast<void(__thiscall*)(void* ecx, int index)>(0x004D4640);
-	static auto SliderRef__Assign = reinterpret_cast<void*(__thiscall*)(void* ecx, void* pSlider)>(0x009BA41B);
-	static auto SliderRef__Release = reinterpret_cast<void(__thiscall*)(void* ecx)>(0x008020D9);
-	static auto CCtrlSlider__ctor = reinterpret_cast<void*(__thiscall*)(void* ecx)>(0x004E8BFD);
-	static auto CCtrlSlider__SetRange = reinterpret_cast<void(__thiscall*)(void* ecx, int range)>(0x004E9C3D);
-	static auto CCtrlSlider__SetPos = reinterpret_cast<void(__thiscall*)(void* ecx, int pos)>(0x004E9C07);
-	static auto CheckRef__Assign = reinterpret_cast<void*(__thiscall*)(void* ecx, void* pCheck)>(0x00474AED);
-	static auto CheckRef__Release = reinterpret_cast<void(__thiscall*)(void* ecx)>(0x00474CA8);
-	static auto CheckParam__ctor = reinterpret_cast<void*(__thiscall*)(void* ecx)>(0x0046BAA3);
-	static auto CheckParam__dtor = reinterpret_cast<void(__thiscall*)(void* ecx)>(0x0046CFE9);
-	static auto CCtrlCheckBox__ctor = reinterpret_cast<void*(__thiscall*)(void* ecx)>(0x0046BB3B);
-	static auto CCtrlCheckBox__SetChecked = reinterpret_cast<void(__thiscall*)(void* ecx, int bChecked)>(0x004CE6E5);
-	static auto CWnd__GetCanvas = reinterpret_cast<IUnknown**(__thiscall*)(void* ecx, IUnknown** result)>(0x00427A28);
-	static auto CWnd__InvalidateRect = reinterpret_cast<void(__thiscall*)(void* ecx, const RECT* pRect)>(0x009FC3E8);
-	static auto CWnd__CreateWnd = reinterpret_cast<void(__thiscall*)(void* ecx, int x, int y, int w, int h, int z, int bScreenCoord, void* pData, int bSetFocus)>(0x009FA403);
-	static auto IWzCanvas__get_width = reinterpret_cast<int(__thiscall*)(void* ecx)>(0x0040A090);
-	static auto IWzCanvas__get_height = reinterpret_cast<int(__thiscall*)(void* ecx)>(0x0040A0B7);
+	// All set in Hook() from Addresses()
+	static void*(__thiscall* ZAllocEx__Alloc)(void* ecx, size_t size) = nullptr;
+	static void*(__thiscall* ZRef__Assign)(void* ecx, void* pCombo) = nullptr;
+	static void(__thiscall* ZRef__Release)(void* ecx) = nullptr;
+	static void*(__thiscall* ComboParam__ctor)(void* ecx) = nullptr;
+	static void(__thiscall* ComboParam__dtorFont)(void* ecx) = nullptr;
+	static void*(__thiscall* CCtrlComboBox__ctor)(void* ecx) = nullptr;
+	static void(__thiscall* CCtrlComboBox__AddItem)(void* ecx, const char* text, DWORD data) = nullptr;
+	static void(__thiscall* CCtrlComboBox__SetSelect)(void* ecx, int index) = nullptr;
+	static void*(__thiscall* SliderRef__Assign)(void* ecx, void* pSlider) = nullptr;
+	static void(__thiscall* SliderRef__Release)(void* ecx) = nullptr;
+	static void*(__thiscall* CCtrlSlider__ctor)(void* ecx) = nullptr;
+	static void(__thiscall* CCtrlSlider__SetRange)(void* ecx, int range) = nullptr;
+	static void(__thiscall* CCtrlSlider__SetPos)(void* ecx, int pos) = nullptr;
+	static void*(__thiscall* CheckRef__Assign)(void* ecx, void* pCheck) = nullptr;
+	static void(__thiscall* CheckRef__Release)(void* ecx) = nullptr;
+	static void*(__thiscall* CheckParam__ctor)(void* ecx) = nullptr;
+	static void(__thiscall* CheckParam__dtor)(void* ecx) = nullptr;
+	static void*(__thiscall* CCtrlCheckBox__ctor)(void* ecx) = nullptr;
+	static void(__thiscall* CCtrlCheckBox__SetChecked)(void* ecx, int bChecked) = nullptr;
+	static IUnknown**(__thiscall* CWnd__GetCanvas)(void* ecx, IUnknown** result) = nullptr;
+	static void(__thiscall* CWnd__InvalidateRect)(void* ecx, const RECT* pRect) = nullptr;
+	static void(__thiscall* CWnd__CreateWnd)(void* ecx, int x, int y, int w, int h, int z, int bScreenCoord, void* pData, int bSetFocus) = nullptr;
+	static int(__thiscall* IWzCanvas__get_width)(void* ecx) = nullptr;
+	static int(__thiscall* IWzCanvas__get_height)(void* ecx) = nullptr;
+
+	// TMS113 has thunk functions for the canvas size; TMS121 goes through the IWzCanvas vtable (slots 16 and 18)
+	int GetCanvasWidth(IUnknown* pCanvas) {
+		if (ClientVersion::Get() == ClientVersion::Id::V121) {
+			typedef int(__stdcall* Get_t)(IUnknown* pThis, int* pValue);
+			int nValue = 0;
+			(*(Get_t**)pCanvas)[16](pCanvas, &nValue);
+			return nValue;
+		}
+		return IWzCanvas__get_width(pCanvas);
+	}
+	int GetCanvasHeight(IUnknown* pCanvas) {
+		if (ClientVersion::Get() == ClientVersion::Id::V121) {
+			typedef int(__stdcall* Get_t)(IUnknown* pThis, int* pValue);
+			int nValue = 0;
+			(*(Get_t**)pCanvas)[18](pCanvas, &nValue);
+			return nValue;
+		}
+		return IWzCanvas__get_height(pCanvas);
+	}
 
 	// Loaded on first use and kept for the whole session, so opening the window again never reads the
 	// wz files. Never released, because the client's COM DLLs are unloaded before this one at exit
@@ -203,45 +276,61 @@ namespace {
 		return true;
 	}
 
-	// TMS113 void __thiscall CDialog::CreateDlg(void *this, const wchar_t *sBackground, int bScreenCoord, void *pData)
+	// void __thiscall CDialog::CreateDlg(void *this, const wchar_t *sBackground, int bScreenCoord, void *pData[, int])
 	void(__thiscall* _CDialog__CreateDlg)(void* ecx, const wchar_t* path, int bScreenCoord, void* pData) = nullptr;
-	void __fastcall CUISysOpt__CreateDlg_Hook(void* ecx, void* edx, const wchar_t* path, int bScreenCoord, void* pData) {
+	void(__thiscall* _CDialog__CreateDlg121)(void* ecx, const wchar_t* path, int bScreenCoord, void* pData, int a4) = nullptr;
+
+	// Returns false when the original background must be kept
+	bool ReplaceBackground(void* ecx, int bScreenCoord, void* pData) {
 		IUnknown* pCanvas = GetBackground();
 		// CUISysOpt::OnCreate is called by CWnd::CreateWnd and places the buttons
-		if (pCanvas == nullptr || !WriteCodeInt(kButtonYAddress, kNewButtonY)) {
-			_CDialog__CreateDlg(ecx, path, bScreenCoord, pData);
-			return;
+		if (pCanvas == nullptr || !WriteCodeInt(Addresses().dwButtonYAddress, kNewButtonY)) {
+			return false;
 		}
-		IUnknown*& pOld = Field<IUnknown*>(ecx, kBackgroundOffset);
+		IUnknown*& pOld = Field<IUnknown*>(ecx, Addresses().nBackgroundOffset);
 		pCanvas->AddRef();
 		if (pOld != nullptr) {
 			pOld->Release();
 		}
 		pOld = pCanvas;
-		Field<int>(ecx, kBackgroundOriginOffset) = 0;
-		Field<int>(ecx, kBackgroundOriginOffset + sizeof(int)) = 0;
-		const int width = IWzCanvas__get_width(pCanvas);
-		const int height = IWzCanvas__get_height(pCanvas);
+		Field<int>(ecx, Addresses().nBackgroundOriginOffset) = 0;
+		Field<int>(ecx, Addresses().nBackgroundOriginOffset + sizeof(int)) = 0;
+		const int width = GetCanvasWidth(pCanvas);
+		const int height = GetCanvasHeight(pCanvas);
 		CWnd__CreateWnd(ecx, (Resolution::GetWindowAreaWidth() - width) / 2, (Resolution::GetWindowAreaHeight() - height) / 2,
 			width, height, 10, bScreenCoord, pData, TRUE);
+		return true;
+	}
+
+	void __fastcall CUISysOpt__CreateDlg_Hook(void* ecx, void* edx, const wchar_t* path, int bScreenCoord, void* pData) {
+		if (!ReplaceBackground(ecx, bScreenCoord, pData)) {
+			_CDialog__CreateDlg(ecx, path, bScreenCoord, pData);
+		}
+	}
+
+	// TMS121's CreateDlg takes one more argument
+	void __fastcall CUISysOpt__CreateDlg_Hook121(void* ecx, void* edx, const wchar_t* path, int bScreenCoord, void* pData, int a4) {
+		if (!ReplaceBackground(ecx, bScreenCoord, pData)) {
+			_CDialog__CreateDlg121(ecx, path, bScreenCoord, pData, a4);
+		}
 	}
 
 	bool HasNewRows(void* pSysOpt) {
-		return pBackground != nullptr && Field<IUnknown*>(pSysOpt, kBackgroundOffset) == pBackground;
+		return pBackground != nullptr && Field<IUnknown*>(pSysOpt, Addresses().nBackgroundOffset) == pBackground;
 	}
 
 	void CreateSliders(void* pSysOpt) {
 		for (int i = 0; i < SkillEffect::kOwnerCount; i++) {
 			const int nOpacity = SkillEffect::GetOpacity((SkillEffect::Owner)i);
 			nOldOpacity[i] = nOpacity;
-			void* pSlider = ZAllocEx__Alloc((void*)kAllocator, kSliderObjectSize);
+			void* pSlider = ZAllocEx__Alloc((void*)Addresses().dwAllocator, kSliderObjectSize);
 			if (pSlider == nullptr) {
 				continue;
 			}
 			SliderRef__Assign(&sliders[i], CCtrlSlider__ctor(pSlider));
 			SliderParam param = { 1, 0x00FFFFFF }; // Same as the other sliders
 			typedef void(__thiscall* CreateCtrl_t)(void* ecx, void* pParent, DWORD nID, int x, int y, int length, void* pParam);
-			(*(CreateCtrl_t**)pSlider)[kCreateCtrlIndex](pSlider, pSysOpt, kSliders[i].nID, kSliderX, kSliders[i].y, kSliderLength, &param);
+			(*(CreateCtrl_t**)pSlider)[Addresses().nCreateCtrlIndex](pSlider, pSysOpt, kSliders[i].nID, kSliderX, kSliders[i].y, kSliderLength, &param);
 			CCtrlSlider__SetRange(pSlider, kSliderRange);
 			CCtrlSlider__SetPos(pSlider, nOpacity / kSliderStep);
 		}
@@ -251,7 +340,7 @@ namespace {
 		for (int i = 0; i < DamageNumber::kOwnerCount; i++) {
 			const bool bVisible = DamageNumber::IsVisible((DamageNumber::Owner)i);
 			bOldVisible[i] = bVisible;
-			void* pCheck = ZAllocEx__Alloc((void*)kAllocator, kCheckObjectSize);
+			void* pCheck = ZAllocEx__Alloc((void*)Addresses().dwAllocator, kCheckObjectSize);
 			if (pCheck == nullptr) {
 				continue;
 			}
@@ -263,7 +352,7 @@ namespace {
 			param.nWidth = kCheckBoxLeft + kDamageWidth; // A click on the text counts too
 			param.nHeight = kCheckBoxTop + kCheckBoxSize + kCheckBoxTop;
 			typedef void(__thiscall* CreateCtrl_t)(void* ecx, void* pParent, DWORD nID, int x, int y, void* pParam);
-			(*(CreateCtrl_t**)pCheck)[kCreateCtrlIndex](pCheck, pSysOpt, kChecks[i].nID, kChecks[i].x - kCheckBoxLeft, kDamageBoxY - kCheckBoxTop, &param);
+			(*(CreateCtrl_t**)pCheck)[Addresses().nCreateCtrlIndex](pCheck, pSysOpt, kChecks[i].nID, kChecks[i].x - kCheckBoxLeft, kDamageBoxY - kCheckBoxTop, &param);
 			CheckParam__dtor(&param);
 			CCtrlCheckBox__SetChecked(pCheck, bVisible);
 		}
@@ -354,7 +443,10 @@ namespace {
 		if (bDamageNumber) {
 			CreateCheckBoxes(ecx);
 		}
-		void* pCombo = ZAllocEx__Alloc((void*)kAllocator, kComboObjectSize);
+		if (!Resolution::IsHooked()) {
+			return; // The combo box would do nothing
+		}
+		void* pCombo = ZAllocEx__Alloc((void*)Addresses().dwAllocator, kComboObjectSize);
 		if (pCombo == nullptr) {
 			return;
 		}
@@ -363,10 +455,16 @@ namespace {
 		ComboParam param;
 		ComboParam__ctor(&param); // The default colors are the ones of the other two combo boxes
 		typedef void(__thiscall* CreateCtrl_t)(void* ecx, void* pParent, DWORD nID, int nType, int x, int y, int w, int h, void* pParam);
-		(*(CreateCtrl_t**)pCombo)[kCreateCtrlIndex](pCombo, ecx, kComboID, 0, kComboX, kComboY, kComboWidth, kComboHeight, &param);
-		void* pFont = (void*)param.data[0x12];
-		if (pFont != nullptr) {
-			ComboParam__dtorFont(pFont);
+		(*(CreateCtrl_t**)pCombo)[Addresses().nCreateCtrlIndex](pCombo, ecx, kComboID, 0, kComboX, kComboY, kComboWidth, kComboHeight, &param);
+		if (ClientVersion::Get() == ClientVersion::Id::V121) {
+			// The last member is a string there instead of a font
+			ComboParam__dtorFont(&param.data[0x12]);
+		}
+		else {
+			void* pFont = (void*)param.data[0x12];
+			if (pFont != nullptr) {
+				ComboParam__dtorFont(pFont);
+			}
 		}
 
 		for (int i = 0; i < Resolution::GetCount(); i++) {
@@ -374,12 +472,14 @@ namespace {
 		}
 		nOldIndex = Resolution::GetIndex();
 		CCtrlComboBox__SetSelect(pCombo, nOldIndex);
+		DEBUG(L"SysOpt combo created count=" + std::to_wstring(Resolution::GetCount()) + L" oldIndex=" + std::to_wstring(nOldIndex));
 	}
 
 	// TMS113 void __thiscall CUISysOpt::OnChildNotify(void *this, unsigned int nId, unsigned int param1, unsigned int param2)
 	void(__thiscall* _CUISysOpt__OnChildNotify)(void* ecx, DWORD nID, DWORD param1, DWORD param2) = nullptr;
 	void __fastcall CUISysOpt__OnChildNotify_Hook(void* ecx, void* edx, DWORD nID, DWORD param1, DWORD param2) {
 		if (nID == kComboID) {
+			DEBUG(L"SysOpt notify combo param1=" + std::to_wstring(param1) + L" param2=" + std::to_wstring(param2) + L" select=" + std::to_wstring(combo.pCtrl != nullptr ? Field<int>(combo.pCtrl, kComboSelectOffset) : -1));
 			if (param1 == kComboChanged && combo.pCtrl != nullptr) {
 				Resolution::Select(Field<int>(combo.pCtrl, kComboSelectOffset));
 			}
@@ -455,35 +555,76 @@ namespace {
 
 	// The texts of both features are drawn by the same hook
 	bool HookDraw() {
-		if (*(const DWORD*)kDrawSlot == (DWORD)CUISysOpt__Draw_Hook) {
+		const SysAddresses& a = Addresses();
+		if (*(const DWORD*)a.dwDrawSlot == (DWORD)CUISysOpt__Draw_Hook) {
 			return true;
 		}
-		if (*(const DWORD*)kDrawSlot != kDraw) {
+		if (*(const DWORD*)a.dwDrawSlot != a.dwDraw) {
 			return false;
 		}
-		SADDR(&_CWnd__Draw, kDraw);
-		return WriteCodeInt(kDrawSlot, (DWORD)CUISysOpt__Draw_Hook);
+		SADDR(&_CWnd__Draw, a.dwDraw);
+		return WriteCodeInt(a.dwDrawSlot, (DWORD)CUISysOpt__Draw_Hook);
 	}
 }
 
 namespace SysOpt {
 	bool Hook() {
 		// Resolution::Hook has already checked the client version
-		const BYTE* pCall = (const BYTE*)kCreateDlgCall;
-		if (pCall[0] != 0xE8 || *(const DWORD*)kButtonYAddress != kButtonY) {
+		const SysAddresses& a = Addresses();
+		const bool bIs121 = ClientVersion::Get() == ClientVersion::Id::V121;
+		const BYTE* pCall = (const BYTE*)a.dwCreateDlgCall;
+		DEBUG(L"SysOpt::Hook callOp=" + std::to_wstring((int)pCall[0]) + L" buttonY=" + std::to_wstring(*(const DWORD*)a.dwButtonYAddress) + L" expect=" + std::to_wstring(kButtonY));
+		if (pCall[0] != 0xE8 || *(const DWORD*)a.dwButtonYAddress != kButtonY) {
 			DEBUG(L"Unable to find CUISysOpt");
 			return false;
 		}
-		SADDR(&_CDialog__CreateDlg, kCreateDlgCall + 5 + *(const DWORD*)(pCall + 1)); // TMS113(004FB515)
-		SADDR(&_CUISysOpt__OnCreate, 0x009B45FC);
-		SADDR(&_CUISysOpt__OnChildNotify, 0x009B4CDE);
-		SADDR(&_CUISysOpt__SetRet, 0x009B4D90);
-		SADDR(&_CUISysOpt__dtor, 0x00800266);
-		return SHOOK(true, &_CUISysOpt__OnCreate, CUISysOpt__OnCreate_Hook) &&
-			SHOOK(true, &_CUISysOpt__OnChildNotify, CUISysOpt__OnChildNotify_Hook) &&
-			SHOOK(true, &_CUISysOpt__SetRet, CUISysOpt__SetRet_Hook) &&
-			SHOOK(true, &_CUISysOpt__dtor, CUISysOpt__dtor_Hook) &&
-			WriteCodeInt(kCreateDlgCall + 1, (DWORD)CUISysOpt__CreateDlg_Hook - (kCreateDlgCall + 5));
+		ZAllocEx__Alloc = reinterpret_cast<void*(__thiscall*)(void* ecx, size_t size)>(a.dwZAllocExAlloc);
+		ZRef__Assign = reinterpret_cast<void*(__thiscall*)(void* ecx, void* pCombo)>(a.dwComboAssign);
+		ZRef__Release = reinterpret_cast<void(__thiscall*)(void* ecx)>(a.dwComboRelease);
+		ComboParam__ctor = reinterpret_cast<void*(__thiscall*)(void* ecx)>(a.dwComboParamCtor);
+		ComboParam__dtorFont = reinterpret_cast<void(__thiscall*)(void* ecx)>(a.dwComboParamDtorFont);
+		CCtrlComboBox__ctor = reinterpret_cast<void*(__thiscall*)(void* ecx)>(a.dwComboCtor);
+		CCtrlComboBox__AddItem = reinterpret_cast<void(__thiscall*)(void* ecx, const char* text, DWORD data)>(a.dwComboAddItem);
+		CCtrlComboBox__SetSelect = reinterpret_cast<void(__thiscall*)(void* ecx, int index)>(a.dwComboSetSelect);
+		SliderRef__Assign = reinterpret_cast<void*(__thiscall*)(void* ecx, void* pSlider)>(a.dwSliderAssign);
+		SliderRef__Release = reinterpret_cast<void(__thiscall*)(void* ecx)>(a.dwSliderRelease);
+		CCtrlSlider__ctor = reinterpret_cast<void*(__thiscall*)(void* ecx)>(a.dwSliderCtor);
+		CCtrlSlider__SetRange = reinterpret_cast<void(__thiscall*)(void* ecx, int range)>(a.dwSliderSetRange);
+		CCtrlSlider__SetPos = reinterpret_cast<void(__thiscall*)(void* ecx, int pos)>(a.dwSliderSetPos);
+		CheckRef__Assign = reinterpret_cast<void*(__thiscall*)(void* ecx, void* pCheck)>(a.dwCheckAssign);
+		CheckRef__Release = reinterpret_cast<void(__thiscall*)(void* ecx)>(a.dwCheckRelease);
+		CheckParam__ctor = reinterpret_cast<void*(__thiscall*)(void* ecx)>(a.dwCheckParamCtor);
+		CheckParam__dtor = reinterpret_cast<void(__thiscall*)(void* ecx)>(a.dwCheckParamDtor);
+		CCtrlCheckBox__ctor = reinterpret_cast<void*(__thiscall*)(void* ecx)>(a.dwCheckCtor);
+		CCtrlCheckBox__SetChecked = reinterpret_cast<void(__thiscall*)(void* ecx, int bChecked)>(a.dwCheckSetChecked);
+		CWnd__GetCanvas = reinterpret_cast<IUnknown**(__thiscall*)(void* ecx, IUnknown** result)>(a.dwGetCanvas);
+		CWnd__InvalidateRect = reinterpret_cast<void(__thiscall*)(void* ecx, const RECT* pRect)>(a.dwInvalidateRect);
+		CWnd__CreateWnd = reinterpret_cast<void(__thiscall*)(void* ecx, int x, int y, int w, int h, int z, int bScreenCoord, void* pData, int bSetFocus)>(a.dwCreateWnd);
+		IWzCanvas__get_width = reinterpret_cast<int(__thiscall*)(void* ecx)>(a.dwCanvasGetWidth);
+		IWzCanvas__get_height = reinterpret_cast<int(__thiscall*)(void* ecx)>(a.dwCanvasGetHeight);
+		const ULONG_PTR uCreateDlg = a.dwCreateDlgCall + 5 + *(const DWORD*)(pCall + 1);
+		SADDR(&_CDialog__CreateDlg, uCreateDlg);
+		SADDR(&_CDialog__CreateDlg121, uCreateDlg);
+		SADDR(&_CUISysOpt__OnCreate, a.dwOnCreate);
+		SADDR(&_CUISysOpt__OnChildNotify, a.dwOnChildNotify);
+		SADDR(&_CUISysOpt__SetRet, a.dwSetRet);
+		SADDR(&_CUISysOpt__dtor, a.dwDtor);
+		void* pCreateDlgHook = bIs121 ? (void*)CUISysOpt__CreateDlg_Hook121 : (void*)CUISysOpt__CreateDlg_Hook;
+		bool bResult = true;
+		auto Hook = [&bResult](auto** ppFunc, void* pDetour, const wchar_t* name) {
+			const bool bOk = SHOOK(true, ppFunc, pDetour) != FALSE;
+			if (!bOk) {
+				DEBUG(std::wstring(L"SysOpt: SHOOK failed ") + name);
+			}
+			bResult = bResult && bOk;
+		};
+		Hook(&_CUISysOpt__OnCreate, CUISysOpt__OnCreate_Hook, L"OnCreate");
+		Hook(&_CUISysOpt__OnChildNotify, CUISysOpt__OnChildNotify_Hook, L"OnChildNotify");
+		Hook(&_CUISysOpt__SetRet, CUISysOpt__SetRet_Hook, L"SetRet");
+		Hook(&_CUISysOpt__dtor, CUISysOpt__dtor_Hook, L"dtor");
+		bResult = bResult && WriteCodeInt(a.dwCreateDlgCall + 1, (DWORD)pCreateDlgHook - (a.dwCreateDlgCall + 5));
+		DEBUG(L"SysOpt: hooked=" + std::to_wstring(bResult));
+		return bResult;
 	}
 
 	bool HookSkillEffect() {

@@ -1,17 +1,31 @@
 #include "pch.h"
 #include "MemorySaver.h"
 #include "ResMan.h"
+#include "Resources/ClientVersion.h"
 
 namespace {
 #pragma region Files
-	// NameSpace.dll of TMS113, as offsets because it could be loaded at another address
-	const DWORD kTimeStamp = 0x4BB30A26;
-	const DWORD kMapCall = 0xE5EB; // Opens a WZ file and maps all of it. The other call computes a checksum and needs the mapping
-	const DWORD kMapFile = 0xCFCB;
-	const DWORD kReadSlot = 0x18948; // Virtual tables of an archive
-	const DWORD kRead = 0xBD75;
-	const DWORD kLengthSlot = 0x18A18;
-	const DWORD kLength = 0xACEC;
+	// NameSpace.dll of TMS113 and TMS121, as offsets because it could be loaded at another address.
+	// The timestamp identifies the build; the other entries are checked against its code before any change
+	struct NameSpaceAddresses {
+		DWORD dwTimeStamp;
+		DWORD dwMapCall; // Opens a WZ file and maps all of it. The other call computes a checksum and needs the mapping
+		DWORD dwMapFile;
+		DWORD dwReadSlot; // Virtual tables of an archive
+		DWORD dwRead;
+		DWORD dwLengthSlot;
+		DWORD dwLength;
+	};
+	const NameSpaceAddresses kNameSpace113 = {
+		0x4BB30A26, 0xE5EB, 0xCFCB, 0x18948, 0xBD75, 0x18A18, 0xACEC,
+	};
+	const NameSpaceAddresses kNameSpace121 = {
+		0x4C8F4645, 0xE55B, 0xCF2A, 0x18948, 0xBCD4, 0x18A18, 0xAC40,
+	};
+	// An unknown version uses the TMS113 table and fails CheckNameSpace
+	const NameSpaceAddresses& NameSpace() {
+		return ClientVersion::Get() == ClientVersion::Id::V121 ? kNameSpace121 : kNameSpace113;
+	}
 
 	struct File { // ZFileStream
 		DWORD unknown[4];
@@ -167,19 +181,10 @@ namespace {
 		return hr;
 	}
 
-	// TMS113 int __stdcall IWzSeekableArchive::get_length(void *this, DWORD *pLength)
-	// For a part of a file that isn't mapped the client returns the length of the whole file
-	static HRESULT(__stdcall* _get_length)(BYTE* pArchive, DWORD* pLength) = nullptr;
-	HRESULT __stdcall get_length_Hook(BYTE* pArchive, DWORD* pLength) {
-		const Source* pSource = *(const Source**)(pArchive + 0x1C);
-		const DWORD dwBegin = *(const DWORD*)(pArchive + 0x44);
-		const DWORD dwEnd = *(const DWORD*)(pArchive + 0x48);
-		if (pLength != nullptr && dwEnd != 0 && (pSource->dwFlags & (kReadable | kMapped)) == kReadable) {
-			*pLength = dwEnd - dwBegin;
-			return S_OK;
-		}
-		return _get_length(pArchive, pLength);
-	}
+	// No get_length replacement: returning the part length instead of the
+	// whole file length makes the client double-free the part buffer when
+	// NameSpace.dll cleans up at exit. Read_Hook clamps reads to the part
+	// end, so the client's whole-file length is harmless (see memory-saver.md).
 
 	bool WriteDword(BYTE* pAddress, DWORD dwValue) {
 		DWORD dwProtect;
@@ -206,11 +211,12 @@ namespace {
 	}
 
 	bool CheckNameSpace(BYTE* pBase) {
+		const NameSpaceAddresses& a = NameSpace();
 		const IMAGE_NT_HEADERS* pHeaders = (const IMAGE_NT_HEADERS*)(pBase + ((const IMAGE_DOS_HEADER*)pBase)->e_lfanew);
-		return pHeaders->FileHeader.TimeDateStamp == kTimeStamp &&
-			pBase[kMapCall] == 0xE8 && *(const DWORD*)(pBase + kMapCall + 1) == kMapFile - (kMapCall + 5) &&
-			*(const DWORD*)(pBase + kReadSlot) == (DWORD)(pBase + kRead) &&
-			*(const DWORD*)(pBase + kLengthSlot) == (DWORD)(pBase + kLength);
+		return pHeaders->FileHeader.TimeDateStamp == a.dwTimeStamp &&
+			pBase[a.dwMapCall] == 0xE8 && *(const DWORD*)(pBase + a.dwMapCall + 1) == a.dwMapFile - (a.dwMapCall + 5) &&
+			*(const DWORD*)(pBase + a.dwReadSlot) == (DWORD)(pBase + a.dwRead) &&
+			*(const DWORD*)(pBase + a.dwLengthSlot) == (DWORD)(pBase + a.dwLength);
 	}
 #pragma endregion
 
@@ -223,10 +229,15 @@ namespace {
 	const ULONGLONG kLowMemory = 400ull << 20;
 
 	// CField::Init releases resources that weren't used for 3 minutes. The client has turned off the automatic release
-	const DWORD kFieldInitFlush = 0x0053856B;
+	struct ReleaseAddresses {
+		DWORD dwFieldInitFlush;
+		DWORD dwSweepCache;
+		BYTE sweepCacheCode[6];
+		DWORD dwSweepCacheCall; // The only call to SweepCache, in CWvsApp::CallUpdate (TMS121 only)
+	};
+	const ReleaseAddresses kRelease113 = { 0x0053856B, 0x0041234F, { 0xB8, 0x3C, 0x0E, 0xAA, 0x00, 0xE8 }, 0 };
+	const ReleaseAddresses kRelease121 = { 0x00578AE2, 0x00413C71, { 0xB8, 0x9D, 0x48, 0xC2, 0x00, 0xE8 }, 0x00B8826B };
 	const BYTE kFlushCode[] = { 0x68, 0x20, 0xBF, 0x02, 0x00, 0x53, 0xFF, 0x50, 0x24 };
-	const DWORD kSweepCache = 0x0041234F;
-	const BYTE kSweepCacheCode[] = { 0xB8, 0x3C, 0x0E, 0xAA, 0x00, 0xE8 };
 
 	void ReleaseUnused() {
 		static DWORD dwLastCheck = GetTickCount();
@@ -264,6 +275,26 @@ namespace {
 		_CActionMan__SweepCache(ecx);
 		ReleaseUnused();
 	}
+
+	// Same hook, entered by redirecting the only call site instead of the
+	// function entry. The entry starts with the EH prologue, and detouring it
+	// is what made the client crash while shutting down (see memory-saver.md).
+	void __fastcall CActionMan__SweepCache_CallHook(void* ecx, void* edx) {
+		_CActionMan__SweepCache(ecx);
+		ReleaseUnused();
+	}
+
+	bool WriteCall(DWORD dwCall, void* pTarget) {
+		DWORD dwProtect;
+		if (!VirtualProtect((void*)dwCall, 5, PAGE_EXECUTE_READWRITE, &dwProtect)) {
+			return false;
+		}
+		*(BYTE*)dwCall = 0xE8;
+		*(DWORD*)(dwCall + 1) = (DWORD)pTarget - (dwCall + 5);
+		VirtualProtect((void*)dwCall, 5, dwProtect, &dwProtect);
+		FlushInstructionCache(GetCurrentProcess(), (void*)dwCall, 5);
+		return true;
+	}
 #pragma endregion
 }
 
@@ -278,22 +309,30 @@ namespace MemorySaver {
 		if (pBlockData == nullptr) {
 			return false;
 		}
-		SADDR(&_MapFile, (ULONG_PTR)(pBase + kMapFile));
-		SADDR(&_Read, (ULONG_PTR)(pBase + kRead));
-		SADDR(&_get_length, (ULONG_PTR)(pBase + kLength));
-		// The files last, so that none is left unmapped without the other two
-		return WriteDword(pBase + kReadSlot, (DWORD)Read_Hook) &&
-			WriteDword(pBase + kLengthSlot, (DWORD)get_length_Hook) &&
-			WriteDword(pBase + kMapCall + 1, (DWORD)MapFile_Hook - (DWORD)(pBase + kMapCall + 5));
+		const NameSpaceAddresses& a = NameSpace();
+		SADDR(&_MapFile, (ULONG_PTR)(pBase + a.dwMapFile));
+		SADDR(&_Read, (ULONG_PTR)(pBase + a.dwRead));
+		// The file last, so that none is left unmapped without the Read replacement
+		return WriteDword(pBase + a.dwReadSlot, (DWORD)Read_Hook) &&
+			WriteDword(pBase + a.dwMapCall + 1, (DWORD)MapFile_Hook - (DWORD)(pBase + a.dwMapCall + 5));
 	}
 
 	bool HookRelease() {
-		if (memcmp((const void*)kFieldInitFlush, kFlushCode, sizeof(kFlushCode)) != 0 ||
-			memcmp((const void*)kSweepCache, kSweepCacheCode, sizeof(kSweepCacheCode)) != 0) {
+		const ReleaseAddresses& a = ClientVersion::Get() == ClientVersion::Id::V121 ? kRelease121 : kRelease113;
+		if (memcmp((const void*)a.dwFieldInitFlush, kFlushCode, sizeof(kFlushCode)) != 0 ||
+			memcmp((const void*)a.dwSweepCache, a.sweepCacheCode, sizeof(a.sweepCacheCode)) != 0) {
 			DEBUG(L"Unable to match the cache of the client");
 			return false;
 		}
-		SADDR(&_CActionMan__SweepCache, kSweepCache);
+		SADDR(&_CActionMan__SweepCache, a.dwSweepCache);
+		if (ClientVersion::Get() == ClientVersion::Id::V121) {
+			if (*(const BYTE*)a.dwSweepCacheCall != 0xE8 ||
+				a.dwSweepCacheCall + 5 + *(const LONG*)(a.dwSweepCacheCall + 1) != a.dwSweepCache) {
+				DEBUG(L"Unable to find the SweepCache call in the client");
+				return false;
+			}
+			return WriteCall(a.dwSweepCacheCall, (void*)CActionMan__SweepCache_CallHook);
+		}
 		return SHOOK(true, &_CActionMan__SweepCache, CActionMan__SweepCache_Hook);
 	}
 }

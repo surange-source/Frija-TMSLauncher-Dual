@@ -1,15 +1,17 @@
 #include "pch.h"
 #include "AttackLimit.h"
+#include "Resources/ClientVersion.h"
 
 namespace {
 	// The places that limit attack and defense of the player and of monsters, and accuracy and avoidability of the player
-	const struct {
+	struct LimitPatch {
 		DWORD dwAddress;
 		size_t size;
 		BYTE original[12];
 		size_t jump; // Offset of the conditional jump
 		BYTE patch[2];
-	} kLimits[] = {
+	};
+	const LimitPatch kLimits113[] = {
 		// SecondaryStat: total attack, for damage and the detail window. mov eax, 1999; cmp edi, eax; jge; mov eax, edi
 		{ 0x007839C6, 11, { 0xB8, 0xCF, 0x07, 0x00, 0x00, 0x3B, 0xF8, 0x7D, 0x02, 0x8B, 0xC7 }, 7, { 0x90, 0x90 } },
 		// SecondaryStat: attack of the equipment. mov edi, 1999; cmp ecx, edi; jl; mov ecx, edi. The code below needs edi
@@ -55,10 +57,80 @@ namespace {
 		{ 0x00976B4E, 12, { 0xB9, 0xE7, 0x03, 0x00, 0x00, 0x3B, 0xC1, 0x89, 0x45, 0xBC, 0x7C, 0x03 }, 10, { 0xEB, 0x03 } },
 	};
 
-	// TMS113 __int64 _ftol(double)
-	const DWORD kFtol = 0x00A8BB34;
+	// The same places in TMS121. Where the code shape differs (register allocation, an
+	// extra branch in CalcDamage::PDamage), the entry carries its own original and patch
+	const LimitPatch kLimits121[] = {
+		{ 0x0084CED3, 11, { 0xB8, 0xCF, 0x07, 0x00, 0x00, 0x3B, 0xD8, 0x7D, 0x02, 0x8B, 0xC3 }, 7, { 0x90, 0x90 } },
+		{ 0x0085138E, 11, { 0xB9, 0xCF, 0x07, 0x00, 0x00, 0x3B, 0xC1, 0x7D, 0x02, 0x8B, 0xC8 }, 7, { 0x90, 0x90 } },
+		{ 0x008513B8, 11, { 0xB8, 0xCF, 0x07, 0x00, 0x00, 0x3B, 0xC8, 0x7D, 0x02, 0x8B, 0xC1 }, 7, { 0x90, 0x90 } },
+		{ 0x008513E0, 12, { 0xBB, 0xCF, 0x07, 0x00, 0x00, 0x3B, 0xC3, 0x8B, 0xC8, 0x7C, 0x02, 0x8B }, 9, { 0xEB, 0x02 } },
+		{ 0x00851411, 8, { 0x3B, 0xC3, 0x8B, 0xC8, 0x7C, 0x02, 0x8B, 0xCB }, 4, { 0xEB, 0x02 } },
+		{ 0x00851440, 12, { 0xBB, 0xE7, 0x03, 0x00, 0x00, 0x3B, 0xC3, 0x8B, 0xC8, 0x7C, 0x02, 0x8B }, 9, { 0xEB, 0x02 } },
+		{ 0x00851474, 8, { 0x3B, 0xC3, 0x8B, 0xC8, 0x7C, 0x02, 0x8B, 0xCB }, 4, { 0xEB, 0x02 } },
+		{ 0x0084D0CE, 11, { 0xB8, 0xCF, 0x07, 0x00, 0x00, 0x3B, 0xF8, 0x7D, 0x02, 0x8B, 0xC7 }, 7, { 0x90, 0x90 } },
+		{ 0x0084D2D5, 11, { 0xB8, 0xCF, 0x07, 0x00, 0x00, 0x3B, 0xF8, 0x7D, 0x02, 0x8B, 0xC7 }, 7, { 0x90, 0x90 } },
+		{ 0x0073FA7B, 8, { 0x3B, 0xC6, 0x8B, 0xC8, 0x7C, 0x02, 0x8B, 0xCE }, 4, { 0xEB, 0x02 } },
+		{ 0x0073FAF5, 8, { 0x3B, 0xC6, 0x8B, 0xC8, 0x7C, 0x02, 0x8B, 0xCE }, 4, { 0xEB, 0x02 } },
+		{ 0x0073FB6F, 8, { 0x3B, 0xC6, 0x8B, 0xC8, 0x7C, 0x02, 0x8B, 0xCE }, 4, { 0xEB, 0x02 } },
+		{ 0x0073FBE9, 6, { 0x3B, 0xC6, 0x7D, 0x02, 0x8B, 0xF0 }, 2, { 0x90, 0x90 } },
+		{ 0x0086571B, 12, { 0xB9, 0xE7, 0x03, 0x00, 0x00, 0x3B, 0xC1, 0x89, 0x45, 0xDC, 0x7C, 0x03 }, 10, { 0xEB, 0x03 } },
+		{ 0x00867977, 11, { 0xB9, 0xCF, 0x07, 0x00, 0x00, 0x3B, 0xC1, 0x7D, 0x02, 0x8B, 0xC8 }, 7, { 0x90, 0x90 } },
+		{ 0x00867960, 11, { 0xB8, 0xCF, 0x07, 0x00, 0x00, 0x3B, 0xC8, 0x7C, 0x19, 0xEB, 0x15 }, 7, { 0xEB, 0x19 } },
+		{ 0x00869163, 11, { 0xB9, 0xCF, 0x07, 0x00, 0x00, 0x3B, 0xC1, 0x7D, 0x02, 0x8B, 0xC8 }, 7, { 0x90, 0x90 } },
+		{ 0x008689E6, 12, { 0xBF, 0xCF, 0x07, 0x00, 0x00, 0x3B, 0xC7, 0x89, 0x45, 0xDC, 0x7C, 0x03 }, 10, { 0xEB, 0x03 } },
+		{ 0x00868A35, 7, { 0x3B, 0xC7, 0x89, 0x45, 0xDC, 0x7C, 0x03 }, 5, { 0xEB, 0x03 } },
+		{ 0x00869DB2, 12, { 0xB9, 0xCF, 0x07, 0x00, 0x00, 0x3B, 0xC1, 0x89, 0x45, 0x14, 0x7C, 0x03 }, 10, { 0xEB, 0x03 } },
+		{ 0x0086ABD9, 12, { 0xB9, 0xCF, 0x07, 0x00, 0x00, 0x3B, 0xC1, 0x89, 0x45, 0x18, 0x7C, 0x03 }, 10, { 0xEB, 0x03 } },
+		{ 0x0086A81D, 12, { 0xB8, 0xCF, 0x07, 0x00, 0x00, 0x3B, 0xC8, 0x89, 0x4D, 0x18, 0x7C, 0x03 }, 10, { 0xEB, 0x03 } },
+		{ 0x008698A6, 12, { 0xBF, 0xE7, 0x03, 0x00, 0x00, 0x3B, 0xC7, 0x89, 0x45, 0xFC, 0x7C, 0x03 }, 10, { 0xEB, 0x03 } },
+		{ 0x00869F7E, 11, { 0xB8, 0xE7, 0x03, 0x00, 0x00, 0x3B, 0xF0, 0x7C, 0x02, 0x8B, 0xF0 }, 7, { 0xEB, 0x02 } },
+		{ 0x0086A0C3, 11, { 0xB8, 0xE7, 0x03, 0x00, 0x00, 0x3B, 0xF0, 0x7C, 0x02, 0x8B, 0xF0 }, 7, { 0xEB, 0x02 } },
+		{ 0x00AC5FBA, 12, { 0xB9, 0xE7, 0x03, 0x00, 0x00, 0x3B, 0xC1, 0x89, 0x45, 0xB8, 0x7C, 0x03 }, 10, { 0xEB, 0x03 } },
+	};
+
+	// The client addresses and functions that differ per version; the code below is shared
+	struct AttackAddresses {
+		DWORD dwFtol; // __int64 _ftol(double)
+		DWORD dwOriginalCapAddress; // The double with the highest damage of a monster
+		DWORD dwCriticalCall; // CalcDamage::PDamage keeps the damage before the skill as an integer, only to multiply it for a critical hit. It becomes a float, which has the same size
+		DWORD dwCriticalMultiply;
+		BYTE multiplyInt[3]; // fimul dword ptr [ebp + x]
+		BYTE multiplyFloat[3]; // fmul dword ptr [ebp + x]
+		DWORD dwMonsterCapOperands[6]; // The operands that read the highest damage of a monster
+		DWORD dwMagicAvoidCall;
+		DWORD dwMagicAvoid; // CalcDamage::IsMagicAvoided
+		DWORD dwSecureRead; // int __cdecl SecureRead(const void *pValue, DWORD dwChecksum)
+	};
+	const AttackAddresses kAttack113 = {
+		0x00A8BB34,
+		0x00B1CE28,
+		0x00792F86,
+		0x00793140,
+		{ 0xDA, 0x4D, 0xF8 },
+		{ 0xD8, 0x4D, 0xF8 },
+		{ 0x007951AF, 0x007951BC, 0x00795613, 0x00795620, 0x00795A4D, 0x00795A5A },
+		0x00795862,
+		0x00794B95,
+		0x00416E9C,
+	};
+	const AttackAddresses kAttack121 = {
+		0x00C0E1E4,
+		0x00CB2E20,
+		0x00867A19,
+		0x00867C14,
+		{ 0xDA, 0x4D, 0xEC },
+		{ 0xD8, 0x4D, 0xEC },
+		{ 0x0086A6AE, 0x0086A6BB, 0x0086AB80, 0x0086AB8D, 0x0086ADD0, 0x0086ADDD },
+		0x0086ABBD,
+		0x0086A0A5,
+		0x00419171,
+	};
+	// An unknown version uses the TMS113 addresses and fails every check below
+	const AttackAddresses& Addresses() {
+		return ClientVersion::Get() == ClientVersion::Id::V121 ? kAttack121 : kAttack113;
+	}
 	// The attack range for every kind of weapon. The client uses only the low 32 bits of the result
-	const DWORD kRangeCalls[] = {
+	const DWORD kRangeCalls113[] = {
 		// Window that compares two players
 		0x0071EC50, 0x0071ECD1, 0x0071ED52, 0x0071EDD3, 0x0071EE54, 0x0071EED5,
 		0x0071EFA0, 0x0071F02D, 0x0071F070, 0x0071F0D0, 0x0071F127,
@@ -66,33 +138,29 @@ namespace {
 		0x008D28A5, 0x008D2985, 0x008D2A12, 0x008D2A9F, 0x008D2B2C, 0x008D2BB9, 0x008D2C9B,
 		0x008D2D42, 0x008D2DED, 0x008D2EBB, 0x008D2F3B, 0x008D2FC8, 0x008D3055, 0x008D309E,
 	};
-
-	// CalcDamage::PDamage keeps the damage before the skill as an integer, only to multiply it for a critical hit.
-	// It becomes a float, which has the same size
-	const DWORD kCriticalCall = 0x00792F86;
-	const DWORD kCriticalMultiply = 0x00793140;
-	const BYTE kMultiplyInt[] = { 0xDA, 0x4D, 0xF8 }; // fimul dword ptr [ebp - 8]
-	const BYTE kMultiplyFloat[] = { 0xD8, 0x4D, 0xF8 }; // fmul dword ptr [ebp - 8]
+	const DWORD kRangeCalls121[] = {
+		// Window that compares two players
+		0x007C5CF0, 0x007C5D71, 0x007C5DF2, 0x007C5E73, 0x007C5EF4, 0x007C5F75,
+		0x007C6040, 0x007C60CD, 0x007C6110, 0x007C6170, 0x007C61C7,
+		// Detail window (CUIStatDetail::Draw; its last _ftol call has no TMS113 counterpart)
+		0x00A02140, 0x00A0221D, 0x00A022AA, 0x00A02337, 0x00A023C4, 0x00A02451,
+		0x00A02533, 0x00A025DA, 0x00A02685, 0x00A02753, 0x00A027D3, 0x00A02860,
+		0x00A028ED, 0x00A02936,
+	};
 
 	// The highest damage of a monster. Chakra multiplies it by up to 300%, which is still below 2^30, where the codes of
 	// DamageCap start
 	static const double dMonsterCap = 357913941.0; // Read by the code of the client
-	const DWORD kOriginalCapAddress = 0x00B1CE28;
-	// The operands that read the original cap for a hit of a monster
-	const DWORD kMonsterCapOperands[] = {
-		0x007951AF, 0x007951BC, // The part that meso guard absorbs
-		0x00795613, 0x00795620, // Weapon
-		0x00795A4D, 0x00795A5A, // Magic
-	};
 
 	// The client multiplies the damage of a monster with a percentage in 32 bits. The same with a product of 64 bits: imul
 	// with one operand writes edx and eax, so the cdq isn't needed
-	const struct {
+	struct MultiplicationPatch {
 		DWORD dwAddress;
 		size_t size;
 		BYTE original[17];
 		BYTE patch[17];
-	} kMultiplications[] = {
+	};
+	const MultiplicationPatch kMultiplications113[] = {
 		// Meso guard: mesos for the absorbed damage
 		{ 0x00795221, 13, { 0x0F, 0xAF, 0x45, 0x08, 0x83, 0xC4, 0x10, 0x6A, 0x64, 0x99, 0x5B, 0xF7, 0xFB },
 			{ 0x83, 0xC4, 0x10, 0xF7, 0x6D, 0x08, 0x6A, 0x64, 0x5B, 0xF7, 0xFB, 0x90, 0x90 } },
@@ -124,20 +192,40 @@ namespace {
 		{ 0x0097A0D9, 17, { 0x8B, 0xC8, 0x0F, 0xBF, 0x45, 0xF0, 0x2B, 0x45, 0x08, 0x33, 0xFF, 0x6B, 0xC0, 0x64, 0x99, 0xF7, 0xF9 },
 			{ 0x91, 0x0F, 0xBF, 0x45, 0xF0, 0x2B, 0x45, 0x08, 0x33, 0xFF, 0x6A, 0x64, 0x5A, 0xF7, 0xEA, 0xF7, 0xF9 } },
 	};
+	// The same multiplications in TMS121; the magic guard site divides by esi there instead of edi
+	const MultiplicationPatch kMultiplications121[] = {
+		{ 0x0086A720, 13, { 0x0F, 0xAF, 0x45, 0x08, 0x83, 0xC4, 0x10, 0x6A, 0x64, 0x99, 0x5B, 0xF7, 0xFB },
+			{ 0x83, 0xC4, 0x10, 0xF7, 0x6D, 0x08, 0x6A, 0x64, 0x5B, 0xF7, 0xFB, 0x90, 0x90 } },
+		{ 0x0086A74F, 13, { 0x8B, 0xC8, 0x8B, 0xC7, 0x6B, 0xC0, 0x64, 0x99, 0x83, 0xC4, 0x10, 0xF7, 0xF9 },
+			{ 0x8B, 0xC8, 0x6A, 0x64, 0x58, 0xF7, 0xEF, 0x83, 0xC4, 0x10, 0xF7, 0xF9, 0x90 } },
+		{ 0x00AC5A37, 10, { 0x0F, 0xAF, 0x45, 0x08, 0x6A, 0x64, 0x99, 0x59, 0xF7, 0xF9 },
+			{ 0xF7, 0x6D, 0x08, 0x6A, 0x64, 0x59, 0xF7, 0xF9, 0x90, 0x90 } },
+		{ 0x00AC5ECF, 7, { 0x0F, 0xAF, 0x45, 0x24, 0x99, 0xF7, 0xFE }, { 0xF7, 0x6D, 0x24, 0xF7, 0xFE, 0x90, 0x90 } },
+		{ 0x00AC6479, 12, { 0x0F, 0xAF, 0x45, 0x08, 0x59, 0x59, 0x6A, 0x64, 0x59, 0x99, 0xF7, 0xF9 },
+			{ 0xF7, 0x6D, 0x08, 0x59, 0x59, 0x6A, 0x64, 0x59, 0xF7, 0xF9, 0x90, 0x90 } },
+		{ 0x00AC6598, 7, { 0x0F, 0xAF, 0x45, 0x08, 0x99, 0xF7, 0xFF }, { 0xF7, 0x6D, 0x08, 0xF7, 0xFF, 0x90, 0x90 } },
+		{ 0x00AC6B9C, 6, { 0x0F, 0xAF, 0xC6, 0x99, 0xF7, 0xF9 }, { 0xF7, 0xEE, 0xF7, 0xF9, 0x90, 0x90 } },
+		{ 0x00ACB5E6, 7, { 0x0F, 0xAF, 0x45, 0x08, 0x99, 0xF7, 0xF9 }, { 0xF7, 0x6D, 0x08, 0xF7, 0xF9, 0x90, 0x90 } },
+		{ 0x00ACFA6A, 13, { 0x0F, 0xAF, 0x44, 0x24, 0x14, 0x59, 0x59, 0x6A, 0x9C, 0x99, 0x59, 0xF7, 0xF9 },
+			{ 0xF7, 0x6C, 0x24, 0x14, 0x59, 0x59, 0x6A, 0x9C, 0x59, 0xF7, 0xF9, 0x90, 0x90 } },
+		{ 0x00AC6BEC, 12, { 0x0F, 0xAF, 0x45, 0x08, 0x59, 0x59, 0x6A, 0x64, 0x99, 0x59, 0xF7, 0xF9 },
+			{ 0xF7, 0x6D, 0x08, 0x59, 0x59, 0x6A, 0x64, 0x59, 0xF7, 0xF9, 0x90, 0x90 } },
+		{ 0x00AC6C19, 8, { 0x0F, 0xAF, 0x45, 0x08, 0x99, 0x5E, 0xF7, 0xFE }, { 0xF7, 0x6D, 0x08, 0x6A, 0x64, 0x5E, 0xF7, 0xFE } },
+		{ 0x00AC9C61, 17, { 0x8B, 0xC8, 0x0F, 0xBF, 0x45, 0xF0, 0x2B, 0x45, 0x08, 0x33, 0xFF, 0x6B, 0xC0, 0x64, 0x99, 0xF7, 0xF9 },
+			{ 0x91, 0x0F, 0xBF, 0x45, 0xF0, 0x2B, 0x45, 0x08, 0x33, 0xFF, 0x6A, 0x64, 0x5A, 0xF7, 0xEA, 0xF7, 0xF9 } },
+	};
 
 	// The client limits the chance to avoid a weapon attack of a monster to 80%, thieves 95%, but not the one for a magic
 	// attack. High avoidability would avoid all of them
-	const DWORD kMagicAvoidCall = 0x00795862;
-	const DWORD kMagicAvoid = 0x00794B95;
 	const DWORD kRandomRange = 10000000; // The client uses the random number modulo this
 	const DWORD kMinRandom = kRandomRange / 100 * 20;
 	const DWORD kMinRandomThief = kRandomRange / 100 * 5;
 
-	// TMS113 int __cdecl SecureRead(const void *pValue, DWORD dwChecksum)
-	auto SecureRead = (int(__cdecl*)(const void*, DWORD))0x00416E9C;
+	// int __cdecl SecureRead(const void *pValue, DWORD dwChecksum), set in Remove()
+	static int(__cdecl* SecureRead)(const void*, DWORD) = nullptr;
 
-	// TMS113 int __thiscall CalcDamage::IsMagicAvoided(void *this, void *pMobStat, void *pCharacter, void *pBasicStat, void *pSecondaryStat, DWORD dwRandom)
-	auto CalcDamage__IsMagicAvoided = (int(__thiscall*)(void*, void*, void*, BYTE*, void*, DWORD))kMagicAvoid;
+	// int __thiscall CalcDamage::IsMagicAvoided(void *this, void *pMobStat, void *pCharacter, void *pBasicStat, void *pSecondaryStat, DWORD dwRandom), set in Remove()
+	static int(__thiscall* CalcDamage__IsMagicAvoided)(void*, void*, void*, BYTE*, void*, DWORD) = nullptr;
 	int __fastcall CalcDamage__IsMagicAvoided_Hook(void* pThis, void* edx, void* pMobStat, void* pCharacter, BYTE* pBasicStat, void* pSecondaryStat, DWORD dwRandom) {
 		if (!CalcDamage__IsMagicAvoided(pThis, pMobStat, pCharacter, pBasicStat, pSecondaryStat, dwRandom)) {
 			return 0;
@@ -201,29 +289,59 @@ namespace {
 		return *(const BYTE*)dwCall == 0xE8 && dwCall + 5 + *(const DWORD*)(dwCall + 1) == dwTarget;
 	}
 
+	const LimitPatch* Limits(size_t& nCount) {
+		if (ClientVersion::Get() == ClientVersion::Id::V121) {
+			nCount = _countof(kLimits121);
+			return kLimits121;
+		}
+		nCount = _countof(kLimits113);
+		return kLimits113;
+	}
+	const MultiplicationPatch* Multiplications(size_t& nCount) {
+		if (ClientVersion::Get() == ClientVersion::Id::V121) {
+			nCount = _countof(kMultiplications121);
+			return kMultiplications121;
+		}
+		nCount = _countof(kMultiplications113);
+		return kMultiplications113;
+	}
+	const DWORD* RangeCalls(size_t& nCount) {
+		if (ClientVersion::Get() == ClientVersion::Id::V121) {
+			nCount = _countof(kRangeCalls121);
+			return kRangeCalls121;
+		}
+		nCount = _countof(kRangeCalls113);
+		return kRangeCalls113;
+	}
+
 	// Nothing is changed unless every place is where it should be
 	bool CheckClient() {
-		for (const auto& limit : kLimits) {
-			if (memcmp((const void*)limit.dwAddress, limit.original, limit.size) != 0) {
+		const AttackAddresses& a = Addresses();
+		size_t nLimits, nMultiplications, nRangeCalls;
+		const LimitPatch* limits = Limits(nLimits);
+		const MultiplicationPatch* multiplications = Multiplications(nMultiplications);
+		const DWORD* rangeCalls = RangeCalls(nRangeCalls);
+		for (size_t i = 0; i < nLimits; i++) {
+			if (memcmp((const void*)limits[i].dwAddress, limits[i].original, limits[i].size) != 0) {
 				return false;
 			}
 		}
-		for (const auto& multiplication : kMultiplications) {
-			if (memcmp((const void*)multiplication.dwAddress, multiplication.original, multiplication.size) != 0) {
+		for (size_t i = 0; i < nMultiplications; i++) {
+			if (memcmp((const void*)multiplications[i].dwAddress, multiplications[i].original, multiplications[i].size) != 0) {
 				return false;
 			}
 		}
-		for (DWORD dwAddress : kMonsterCapOperands) {
-			if (*(const DWORD*)(dwAddress + 2) != kOriginalCapAddress) {
+		for (DWORD dwAddress : a.dwMonsterCapOperands) {
+			if (*(const DWORD*)(dwAddress + 2) != a.dwOriginalCapAddress) {
 				return false;
 			}
 		}
-		for (DWORD dwCall : kRangeCalls) {
-			if (!IsCall(dwCall, kFtol)) {
+		for (size_t i = 0; i < nRangeCalls; i++) {
+			if (!IsCall(rangeCalls[i], a.dwFtol)) {
 				return false;
 			}
 		}
-		return IsCall(kMagicAvoidCall, kMagicAvoid) && IsCall(kCriticalCall, kFtol) && memcmp((const void*)kCriticalMultiply, kMultiplyInt, sizeof(kMultiplyInt)) == 0;
+		return IsCall(a.dwMagicAvoidCall, a.dwMagicAvoid) && IsCall(a.dwCriticalCall, a.dwFtol) && memcmp((const void*)a.dwCriticalMultiply, a.multiplyInt, sizeof(a.multiplyInt)) == 0;
 	}
 }
 
@@ -233,34 +351,41 @@ namespace AttackLimit {
 			DEBUG(L"Unable to match the attack limit of the client");
 			return false;
 		}
+		const AttackAddresses& a = Addresses();
+		SecureRead = reinterpret_cast<int(__cdecl*)(const void*, DWORD)>(a.dwSecureRead);
+		CalcDamage__IsMagicAvoided = reinterpret_cast<int(__thiscall*)(void*, void*, void*, BYTE*, void*, DWORD)>(a.dwMagicAvoid);
+		size_t nLimits, nMultiplications, nRangeCalls;
+		const LimitPatch* limits = Limits(nLimits);
+		const MultiplicationPatch* multiplications = Multiplications(nMultiplications);
+		const DWORD* rangeCalls = RangeCalls(nRangeCalls);
 		// The limit comes last, so that a failure never leaves an attack that the calculation can't hold
-		for (DWORD dwCall : kRangeCalls) {
-			if (!WriteCall(dwCall, RangeFtol_Hook)) {
+		for (size_t i = 0; i < nRangeCalls; i++) {
+			if (!WriteCall(rangeCalls[i], RangeFtol_Hook)) {
 				return false;
 			}
 		}
-		if (!WriteMemory(kCriticalMultiply, kMultiplyFloat, sizeof(kMultiplyFloat))) {
+		if (!WriteMemory(a.dwCriticalMultiply, a.multiplyFloat, sizeof(a.multiplyFloat))) {
 			return false;
 		}
-		if (!WriteCall(kCriticalCall, CriticalFtol_Hook)) {
-			WriteMemory(kCriticalMultiply, kMultiplyInt, sizeof(kMultiplyInt));
+		if (!WriteCall(a.dwCriticalCall, CriticalFtol_Hook)) {
+			WriteMemory(a.dwCriticalMultiply, a.multiplyInt, sizeof(a.multiplyInt));
 			return false;
 		}
-		for (const auto& multiplication : kMultiplications) {
-			if (!WriteMemory(multiplication.dwAddress, multiplication.patch, multiplication.size)) {
+		for (size_t i = 0; i < nMultiplications; i++) {
+			if (!WriteMemory(multiplications[i].dwAddress, multiplications[i].patch, multiplications[i].size)) {
 				return false;
 			}
 		}
-		if (!WriteCall(kMagicAvoidCall, CalcDamage__IsMagicAvoided_Hook)) {
+		if (!WriteCall(a.dwMagicAvoidCall, CalcDamage__IsMagicAvoided_Hook)) {
 			return false;
 		}
 		bool bWritten = true;
 		const DWORD dwMonsterCap = (DWORD)&dMonsterCap;
-		for (DWORD dwAddress : kMonsterCapOperands) {
+		for (DWORD dwAddress : a.dwMonsterCapOperands) {
 			bWritten &= WriteMemory(dwAddress + 2, &dwMonsterCap, sizeof(dwMonsterCap));
 		}
-		for (const auto& limit : kLimits) {
-			bWritten &= WriteMemory(limit.dwAddress + limit.jump, limit.patch, sizeof(limit.patch));
+		for (size_t i = 0; i < nLimits; i++) {
+			bWritten &= WriteMemory(limits[i].dwAddress + limits[i].jump, limits[i].patch, sizeof(limits[i].patch));
 		}
 		return bWritten;
 	}

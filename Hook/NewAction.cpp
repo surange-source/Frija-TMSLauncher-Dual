@@ -1,5 +1,6 @@
 #include "pch.h"
 #include "NewAction.h"
+#include "Resources/ClientVersion.h"
 #include "ResMan.h"
 
 #include <algorithm>
@@ -25,7 +26,32 @@ namespace {
 	};
 	static_assert(sizeof(ACTIONDATA) == 0x18, "The client multiplies the code by it");
 
-	const DWORD kTable = 0x00BF1EC0;
+	// The action table and the functions around it. On TMS121 the table layout, the ACTIONINFO slot arrays and
+	// the count references all differ (the info is 0x904 bytes there), so no verified addresses are known for it
+	// yet and CheckClient fails there, which disables this feature on TMS121 only.
+	struct ActionAddresses {
+		DWORD dwTable;
+		DWORD dwLoadSkills;
+		DWORD dwInit;
+		DWORD dwClearActionLayer;
+		DWORD dwDestructInfo;
+		DWORD dwGetAfterimage;
+		DWORD dwConstructBstr;
+		DWORD dwWriteRange;
+		DWORD dwReadRange;
+		const DWORD* tableReferences;
+		size_t nTableReferences;
+		const struct CountSite* counts;
+		size_t nCounts;
+		DWORD dwKeyShiftAddress;
+		DWORD dwPrepareSlots;
+		DWORD dwUpdateSlots;
+	};
+	struct CountSite {
+		DWORD dwAddress;
+		DWORD dwOld;
+		DWORD dwSize;
+	};
 	const int kOldCount = 149;
 	// The key of a loaded action is the item id and the code in one DWORD. Item ids need 21 bits
 	const BYTE kKeyShift = 11;
@@ -44,43 +70,30 @@ namespace {
 	const wchar_t* const kUnusedNames[] = { L"magic4", L"dash", L"doubleAttack", L"tripleAttack", L"poleArmPush", L"poleArmToss", L"poleArmFinish",
 		L"poleArmSmash", L"phantom", L"whirlwind", L"icestorm" };
 
-	// TMS113 int __thiscall CSkillInfo::LoadSkill(CSkillInfo *this), reads all of Skill.wz at startup
-	const DWORD kLoadSkills = 0x0076B9F1;
+	// int __thiscall CSkillInfo::LoadSkill(CSkillInfo *this), reads all of Skill.wz at startup (set in Hook())
 	static int(__thiscall* _CSkillInfo__LoadSkills)(void* ecx) = nullptr;
-	// TMS113 void __thiscall CActionMan::Init(CActionMan *this)
-	const DWORD kInit = 0x00406C5B;
+	// void __thiscall CActionMan::Init(CActionMan *this) (set in Hook())
 	static void(__thiscall* _CActionMan__Init)(void* ecx) = nullptr;
-	// TMS113 void __thiscall CAvatar::ClearCharacterActionLayer(CAvatar *this, int nInfo)
-	const DWORD kClearActionLayer = 0x00454CF5;
+	// void __thiscall CAvatar::ClearCharacterActionLayer(CAvatar *this, int nInfo) (set in Hook())
 	static void(__thiscall* _CAvatar__ClearActionLayer)(BYTE* ecx, int nInfo) = nullptr;
-	// TMS113 void __thiscall CAvatar::ACTIONINFO::~ACTIONINFO(CAvatar::ACTIONINFO *this)
-	const DWORD kDestructInfo = 0x00451409;
+	// void __thiscall CAvatar::ACTIONINFO::~ACTIONINFO(CAvatar::ACTIONINFO *this) (set in Hook())
 	static void(__thiscall* _ACTIONINFO__Destructor)(BYTE* ecx) = nullptr;
-	// TMS113 MELEEATTACKAFTERIMAGE *__thiscall CActionMan::GetMeleeAttackAfterImage(CActionMan *this, Ztl_bstr_t sName)
-	const DWORD kGetAfterimage = 0x0040AE40;
+	// MELEEATTACKAFTERIMAGE *__thiscall CActionMan::GetMeleeAttackAfterImage(CActionMan *this, Ztl_bstr_t sName) (set in Hook())
 	static BYTE*(__thiscall* _CActionMan__GetAfterimage)(void* ecx, BstrData* sName) = nullptr;
 
-	// TMS113 Ztl_bstr_t::Ztl_bstr_t(const wchar_t *)
-	const DWORD kConstructBstr = 0x00403382;
-	static auto ConstructBstr = reinterpret_cast<BstrData**(__thiscall*)(BstrData** ecx, const wchar_t* sText)>(kConstructBstr);
-	// TMS113 the encrypted rectangle: write and read
-	const DWORD kWriteRange = 0x0040B561;
-	static auto WriteRange = reinterpret_cast<void(__cdecl*)(BYTE* pRange, int nLeft, int nTop, int nRight, int nBottom)>(kWriteRange);
-	const DWORD kReadRange = 0x00414A94;
-	static auto ReadRange = reinterpret_cast<RECT*(__cdecl*)(RECT* pResult, const BYTE* pRange)>(kReadRange);
+	// Ztl_bstr_t::Ztl_bstr_t(const wchar_t *) and the encrypted rectangle: write and read (set in Hook())
+	static BstrData** (__thiscall* ConstructBstr)(BstrData** ecx, const wchar_t* sText) = nullptr;
+	static void(__cdecl* WriteRange)(BYTE* pRange, int nLeft, int nTop, int nRight, int nBottom) = nullptr;
+	static RECT* (__cdecl* ReadRange)(RECT* pResult, const BYTE* pRange) = nullptr;
 
 	// Where the address of the table, plus an offset, is written in the code
-	const DWORD kTableReferences[] = {
+	const DWORD kTableReferences113[] = {
 		0x00406DB3, 0x00406DBA, 0x00407121, 0x004119CD, 0x00412A87, 0x00412FF2, 0x00453B5B, 0x0045582A, 0x004B3FFE, 0x004B4020, 0x004B403A,
 		0x006720A8, 0x0096BB46, 0x0097019A, 0x00972D5A, 0x0097571A, 0x0098943F, 0x0098A8C6, 0x0098CCA6, 0x009988A9, 0x00998A58,
 		0x009A10C3, 0x009A16BB,
 	};
 	// Where the number of actions, multiplied by a size, is written in the code
-	const struct {
-		DWORD dwAddress;
-		DWORD dwOld;
-		DWORD dwSize;
-	} kCounts[] = {
+	const CountSite kCounts113[] = {
 		{ 0x00407542, kOldCount, 1 }, // CActionMan::Init
 		{ 0x00453610, kOldCount, 1 }, // CAvatar::Update
 		{ 0x00454DF9, kOldCount, 1 }, // CAvatar::PrepareActionLayer
@@ -88,12 +101,19 @@ namespace {
 		{ 0x0040AEC7, kOldCount * 0x10, kRangeSize }, // The client only clears a third of the ranges
 		{ 0x0040B469, kOldCount * kRangeSize, kRangeSize },
 	};
-	const DWORD kKeyShiftAddress = 0x00411935;
-
-	// Both take the address of the two arrays of an action
-	const DWORD kPrepareSlots = 0x00455831;
+	const ActionAddresses kAction113 = {
+		0x00BF1EC0, 0x0076B9F1, 0x00406C5B, 0x00454CF5, 0x00451409, 0x0040AE40, 0x00403382, 0x0040B561, 0x00414A94,
+		kTableReferences113, _countof(kTableReferences113), kCounts113, _countof(kCounts113),
+		0x00411935, 0x00455831, 0x00453AB5,
+	};
+	const ActionAddresses kAction121 = { 0 };
+	const ActionAddresses& Addresses() {
+		return ClientVersion::Get() == ClientVersion::Id::V121 ? kAction121 : kAction113;
+	}
+	const DWORD kKeyShift113 = 0x00411935;
+	const DWORD kPrepareSlots113 = 0x00455831;
 	const BYTE kPrepareSlotsCode[] = { 0x8D, 0x4C, 0x83, 0x10, 0x8D, 0x84, 0x83, 0x64, 0x02, 0x00, 0x00 };
-	const DWORD kUpdateSlots = 0x00453AB5;
+	const DWORD kUpdateSlots113 = 0x00453AB5;
 	const BYTE kUpdateSlotsCode[] = { 0x8D, 0x44, 0xBE, 0x10, 0x89, 0x45, 0xDC, 0x8D, 0x84, 0xBE, 0x64, 0x02, 0x00, 0x00 };
 
 	static ACTIONDATA* pTable = nullptr; // Ours, only if there are new actions
@@ -302,7 +322,7 @@ namespace {
 		if (pBody == nullptr) {
 			return {};
 		}
-		const ACTIONDATA* pOldTable = reinterpret_cast<const ACTIONDATA*>(kTable);
+		const ACTIONDATA* pOldTable = reinterpret_cast<const ACTIONDATA*>(Addresses().dwTable);
 		std::set<std::wstring> known = { L"info" };
 		std::set<std::wstring> realActions;
 		for (int i = 0; i < kOldCount; i++) {
@@ -380,17 +400,18 @@ namespace {
 			*reinterpret_cast<DWORD*>(&code[1]) = (DWORD)pFunction - (dwAddress + 5);
 			changes.push_back({ dwAddress, code });
 		};
-		for (DWORD dwAddress : kTableReferences) {
-			const DWORD dwOffset = *(const DWORD*)dwAddress - kTable;
+		for (size_t i = 0; i < Addresses().nTableReferences; i++) {
+			const DWORD dwAddress = Addresses().tableReferences[i];
+			const DWORD dwOffset = *(const DWORD*)dwAddress - Addresses().dwTable;
 			// The end of the table is one of them
 			addValue(dwAddress, (DWORD)pTable + (dwOffset == kOldCount * sizeof(ACTIONDATA) ? nCount * sizeof(ACTIONDATA) : dwOffset));
 		}
-		for (const auto& count : kCounts) {
-			addValue(count.dwAddress, nCount * count.dwSize);
+		for (size_t i = 0; i < Addresses().nCounts; i++) {
+			addValue(Addresses().counts[i].dwAddress, nCount * Addresses().counts[i].dwSize);
 		}
-		changes.push_back({ kKeyShiftAddress, { kKeyShift } });
-		addCall(kPrepareSlots, PrepareSlots_Hook, sizeof(kPrepareSlotsCode));
-		addCall(kUpdateSlots, UpdateSlots_Hook, sizeof(kUpdateSlotsCode));
+		changes.push_back({ Addresses().dwKeyShiftAddress, { kKeyShift } });
+		addCall(Addresses().dwPrepareSlots, PrepareSlots_Hook, sizeof(kPrepareSlotsCode));
+		addCall(Addresses().dwUpdateSlots, UpdateSlots_Hook, sizeof(kUpdateSlotsCode));
 
 		for (size_t i = 0; i < changes.size(); i++) {
 			std::vector<BYTE>& code = changes[i].code;
@@ -418,7 +439,7 @@ namespace {
 		}
 		nCount = min(kMaxCount, kOldCount + (int)actions.size());
 		pTable = new ACTIONDATA[nCount](); // The client uses it until the end
-		memcpy(pTable, (const void*)kTable, kOldCount * sizeof(ACTIONDATA));
+		memcpy(pTable, (const void*)Addresses().dwTable, kOldCount * sizeof(ACTIONDATA));
 		for (int i = 0; i < kOldCount; i++) {
 			InterlockedIncrement(&pTable[i].pName->nRefCount); // The client releases the names of the old table at the end
 		}
@@ -458,52 +479,61 @@ namespace {
 
 	// Nothing is changed unless everything is where it should be
 	bool CheckClient() {
+		if (Addresses().dwTable == 0) {
+			return false; // TMS121: no verified addresses yet, see ActionAddresses
+		}
+		const ActionAddresses& a = Addresses();
 		const struct {
 			DWORD dwAddress;
 			BYTE code[12];
 		} functions[] = {
-			{ kLoadSkills, { 0xB8, 0xA1, 0xB3, 0xAD, 0x00, 0xE8, 0x21, 0xEE, 0x31, 0x00, 0x81, 0xEC } },
-			{ kInit, { 0xB8, 0xCF, 0xF1, 0xA9, 0x00, 0xE8, 0xB7, 0x3B, 0x68, 0x00, 0x81, 0xEC } },
-			{ kClearActionLayer, { 0x55, 0x8B, 0xEC, 0x51, 0x8B, 0x45, 0x08, 0x69, 0xC0, 0x74, 0x05, 0x00 } },
-			{ kDestructInfo, { 0xB8, 0xAF, 0x58, 0xAA, 0x00, 0xE8, 0x09, 0x94, 0x63, 0x00, 0x51, 0x56 } },
-			{ kGetAfterimage, { 0xB8, 0x58, 0xFC, 0xA9, 0x00, 0xE8, 0xD2, 0xF9, 0x67, 0x00, 0x81, 0xEC } },
-			{ kConstructBstr, { 0x56, 0xFF, 0x74, 0x24, 0x08, 0x8B, 0xF1, 0xE8, 0xF4, 0xF8, 0xFF, 0xFF } },
-			{ kReadRange, { 0x56, 0x8B, 0x74, 0x24, 0x0C, 0x57, 0xFF, 0x76, 0x08, 0x56, 0xE8, 0xF9 } },
+			{ a.dwLoadSkills, { 0xB8, 0xA1, 0xB3, 0xAD, 0x00, 0xE8, 0x21, 0xEE, 0x31, 0x00, 0x81, 0xEC } },
+			{ a.dwInit, { 0xB8, 0xCF, 0xF1, 0xA9, 0x00, 0xE8, 0xB7, 0x3B, 0x68, 0x00, 0x81, 0xEC } },
+			{ a.dwClearActionLayer, { 0x55, 0x8B, 0xEC, 0x51, 0x8B, 0x45, 0x08, 0x69, 0xC0, 0x74, 0x05, 0x00 } },
+			{ a.dwDestructInfo, { 0xB8, 0xAF, 0x58, 0xAA, 0x00, 0xE8, 0x09, 0x94, 0x63, 0x00, 0x51, 0x56 } },
+			{ a.dwGetAfterimage, { 0xB8, 0x58, 0xFC, 0xA9, 0x00, 0xE8, 0xD2, 0xF9, 0x67, 0x00, 0x81, 0xEC } },
+			{ a.dwConstructBstr, { 0x56, 0xFF, 0x74, 0x24, 0x08, 0x8B, 0xF1, 0xE8, 0xF4, 0xF8, 0xFF, 0xFF } },
+			{ a.dwReadRange, { 0x56, 0x8B, 0x74, 0x24, 0x0C, 0x57, 0xFF, 0x76, 0x08, 0x56, 0xE8, 0xF9 } },
 		};
 		for (const auto& function : functions) {
 			if (memcmp((const void*)function.dwAddress, function.code, sizeof(function.code)) != 0) {
 				return false;
 			}
 		}
-		for (DWORD dwAddress : kTableReferences) {
-			const DWORD dwOffset = *(const DWORD*)dwAddress - kTable;
+		for (size_t i = 0; i < Addresses().nTableReferences; i++) {
+			const DWORD dwAddress = Addresses().tableReferences[i];
+			const DWORD dwOffset = *(const DWORD*)dwAddress - Addresses().dwTable;
 			if (dwOffset >= sizeof(ACTIONDATA) && dwOffset != kOldCount * sizeof(ACTIONDATA)) {
 				return false;
 			}
 		}
-		for (const auto& count : kCounts) {
-			if (*(const DWORD*)count.dwAddress != count.dwOld) {
+		for (size_t i = 0; i < a.nCounts; i++) {
+			if (*(const DWORD*)a.counts[i].dwAddress != a.counts[i].dwOld) {
 				return false;
 			}
 		}
 		const BYTE shift[] = { 0xC1, 0xE0, 0x08 }; // shl eax, 8
-		return memcmp((const void*)(kKeyShiftAddress - 2), shift, sizeof(shift)) == 0 &&
-			memcmp((const void*)kPrepareSlots, kPrepareSlotsCode, sizeof(kPrepareSlotsCode)) == 0 &&
-			memcmp((const void*)kUpdateSlots, kUpdateSlotsCode, sizeof(kUpdateSlotsCode)) == 0;
+		return memcmp((const void*)(a.dwKeyShiftAddress - 2), shift, sizeof(shift)) == 0 &&
+			memcmp((const void*)a.dwPrepareSlots, kPrepareSlotsCode, sizeof(kPrepareSlotsCode)) == 0 &&
+			memcmp((const void*)a.dwUpdateSlots, kUpdateSlotsCode, sizeof(kUpdateSlotsCode)) == 0;
 	}
 }
 
 namespace NewAction {
 	bool Hook() {
+		const ActionAddresses& a = Addresses();
+		ConstructBstr = reinterpret_cast<decltype(ConstructBstr)>(a.dwConstructBstr);
+		WriteRange = reinterpret_cast<decltype(WriteRange)>(a.dwWriteRange);
+		ReadRange = reinterpret_cast<decltype(ReadRange)>(a.dwReadRange);
 		if (!CheckClient()) {
 			DEBUG(L"Unable to match the actions of the client");
 			return false;
 		}
-		SADDR(&_CSkillInfo__LoadSkills, kLoadSkills);
-		SADDR(&_CActionMan__Init, kInit);
-		SADDR(&_CAvatar__ClearActionLayer, kClearActionLayer);
-		SADDR(&_ACTIONINFO__Destructor, kDestructInfo);
-		SADDR(&_CActionMan__GetAfterimage, kGetAfterimage);
+		SADDR(&_CSkillInfo__LoadSkills, a.dwLoadSkills);
+		SADDR(&_CActionMan__Init, a.dwInit);
+		SADDR(&_CAvatar__ClearActionLayer, a.dwClearActionLayer);
+		SADDR(&_ACTIONINFO__Destructor, a.dwDestructInfo);
+		SADDR(&_CActionMan__GetAfterimage, a.dwGetAfterimage);
 		// LoadSkills last: the actions are only added there, and the others have to work by then
 		return SHOOK(true, &_CActionMan__Init, CActionMan__Init_Hook) &&
 			SHOOK(true, &_CAvatar__ClearActionLayer, CAvatar__ClearActionLayer_Hook) &&

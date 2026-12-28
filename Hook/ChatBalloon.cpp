@@ -1,37 +1,48 @@
 #include "pch.h"
 #include "ChatBalloon.h"
 #include "com/com.h"
+#include "Resources/ClientVersion.h"
 
 #include <algorithm>
 
 namespace {
-	// In the function that draws a balloon (0x48B8DC). Its variables are reached through its ebp
-	const DWORD kBalloon = 0x0048B8DC;
-	// mov ecx, [ebp-70h]; imul ecx, [ebp-0B8h], after the text is split into lines and before the size is calculated
-	const DWORD kSize = 0x0048C55C;
-	// call dword ptr [eax+80h], IWzCanvas::Copy of the head, n, the arrow, s and c. The sides and corners follow kMiddle by themselves
-	const DWORD kTileCopies[] = { 0x0048C767, 0x0048C803, 0x0048C8DD, 0x0048C981, 0x0048CB16 };
-
-	const BYTE kSizeCode[10] = { 0x8B, 0x4D, 0x90, 0x0F, 0xAF, 0x8D, 0x48, 0xFF, 0xFF, 0xFF };
-	const BYTE kCopyCode[6] = { 0xFF, 0x90, 0x80, 0x00, 0x00, 0x00 };
-
-	enum Variable {
-		kN = -0x40,
-		kNE = -0x28,
-		kC = -0x7C,
-		kE = -0x4C,
-		kS = -0x38,
-		kSE = -0x2C,
-		kHead = -0x6C, // nullptr if the balloon has none
-		kArrow = -0x3C, // nullptr if the balloon has none
-		kLeft = -0x64, // Width of the left side
-		kTop = -0x48,
-		kTileWidth = -0x98, // Of n
-		kTileCount = -0x50, // Tiles in a row, with the head or the arrow as one of them
-		kMiddle = -0x9C, // Width between the sides, tile width * tile count
-		kRowHeight = -0x70,
-		kRowCount = -0xB8,
+	// In the function that draws a balloon. Its variables are reached through its ebp; their offsets differ per version.
+	// mov ecx, [ebp-rowHeight]; imul ecx, [ebp-rowCount], after the text is split into lines and before the size is calculated.
+	// call dword ptr [eax+80h], IWzCanvas::Copy of the head, n, the arrow, s and c. The sides and corners follow Addresses().nMiddle by themselves.
+	struct ChatAddresses {
+		DWORD dwBalloon;
+		DWORD dwSize;
+		DWORD dwTileCopies[5];
+		int nN, nNE, nC, nE, nS, nSE;
+		int nHead; // nullptr if the balloon has none
+		int nArrow; // nullptr if the balloon has none
+		int nLeft; // Width of the left side
+		int nTop;
+		int nTileWidth; // Of n
+		int nTileCount; // Tiles in a row, with the head or the arrow as one of them
+		int nMiddle; // Width between the sides, tile width * tile count
+		int nRowHeight;
+		int nRowCount;
+		BYTE sizeCode[10];
+		BYTE entry[16];
 	};
+	const ChatAddresses kChat113 = {
+		0x0048B8DC, 0x0048C55C, { 0x0048C767, 0x0048C803, 0x0048C8DD, 0x0048C981, 0x0048CB16 },
+		-0x40, -0x28, -0x7C, -0x4C, -0x38, -0x2C, -0x6C, -0x3C, -0x64, -0x48, -0x98, -0x50, -0x9C, -0x70, -0xB8,
+		{ 0x8B, 0x4D, 0x90, 0x0F, 0xAF, 0x8D, 0x48, 0xFF, 0xFF, 0xFF },
+		{ 0xB8, 0xE1, 0x9C, 0xAA, 0x00, 0xE8, 0x36, 0xEF, 0x5F, 0x00, 0x81, 0xEC, 0xDC, 0x00, 0x00, 0x00 },
+	};
+	const ChatAddresses kChat121 = {
+		0x004A4850, 0x004A54E9, { 0x004A56F1, 0x004A578D, 0x004A5864, 0x004A5905, 0x004A5A9A },
+		-0x38, -0x20, -0x70, -0x48, -0x44, -0x24, -0x68, -0x3C, -0x64, -0x4C, -0x84, -0x30, -0x98, -0x6C, -0xB4,
+		{ 0x8B, 0x4D, 0x94, 0x0F, 0xAF, 0x8D, 0x4C, 0xFF, 0xFF, 0xFF },
+		{ 0xB8, 0x31, 0xF0, 0xC2, 0x00, 0xE8, 0xA2, 0x85, 0x76, 0x00, 0x81, 0xEC, 0xD8, 0x00, 0x00, 0x00 },
+	};
+	// An unknown version uses the TMS113 addresses and fails every check below
+	const ChatAddresses& Addresses() {
+		return ClientVersion::Get() == ClientVersion::Id::V121 ? kChat121 : kChat113;
+	}
+	const BYTE kCopyCode[6] = { 0xFF, 0x90, 0x80, 0x00, 0x00, 0x00 };
 
 	struct Piece {
 		IWzCanvas* pCanvas = nullptr;
@@ -56,7 +67,7 @@ namespace {
 	static Frame frame;
 
 	template <typename T>
-	T& Local(BYTE* pEbp, Variable nOffset) {
+	T& Local(BYTE* pEbp, int nOffset) {
 		return *reinterpret_cast<T*>(pEbp + nOffset);
 	}
 
@@ -64,7 +75,7 @@ namespace {
 		return _variant_t((long)DISP_E_PARAMNOTFOUND, VT_ERROR);
 	}
 
-	bool Read(BYTE* pEbp, Variable nOffset, Piece& piece) {
+	bool Read(BYTE* pEbp, int nOffset, Piece& piece) {
 		IWzCanvas* pCanvas = Local<IWzCanvas*>(pEbp, nOffset);
 		UINT width = 0;
 		UINT height = 0;
@@ -86,28 +97,28 @@ namespace {
 	// So the width between the sides follows from the upper edge, which has to end where ne starts
 	void __cdecl SetSize(BYTE* pEbp) {
 		frame = Frame();
-		if (!Read(pEbp, kN, frame.n) || !Read(pEbp, kNE, frame.ne) || !Read(pEbp, kC, frame.c) ||
-			!Read(pEbp, kE, frame.e) || !Read(pEbp, kS, frame.s) || !Read(pEbp, kSE, frame.se)) {
+		if (!Read(pEbp, Addresses().nN, frame.n) || !Read(pEbp, Addresses().nNE, frame.ne) || !Read(pEbp, Addresses().nC, frame.c) ||
+			!Read(pEbp, Addresses().nE, frame.e) || !Read(pEbp, Addresses().nS, frame.s) || !Read(pEbp, Addresses().nSE, frame.se)) {
 			return;
 		}
-		const bool bHead = Read(pEbp, kHead, frame.head);
-		const bool bArrow = Read(pEbp, kArrow, frame.arrow);
-		const int nTile = Local<int>(pEbp, kTileWidth);
+		const bool bHead = Read(pEbp, Addresses().nHead, frame.head);
+		const bool bArrow = Read(pEbp, Addresses().nArrow, frame.arrow);
+		const int nTile = Local<int>(pEbp, Addresses().nTileWidth);
 		const int nHead = bHead ? frame.head.nWidth : nTile;
 		// Every other balloon looks the way it always did
 		if (nHead <= nTile && frame.ne.nX >= 0 && (!bArrow || frame.arrow.nWidth >= frame.s.nWidth) &&
 			frame.c.nX == 0 && frame.c.nWidth >= nTile) {
 			return;
 		}
-		const int nCount = Local<int>(pEbp, kTileCount);
-		frame.nLeft = Local<int>(pEbp, kLeft);
-		frame.nTop = Local<int>(pEbp, kTop);
-		frame.nRowHeight = Local<int>(pEbp, kRowHeight);
-		frame.nRowCount = Local<int>(pEbp, kRowCount);
+		const int nCount = Local<int>(pEbp, Addresses().nTileCount);
+		frame.nLeft = Local<int>(pEbp, Addresses().nLeft);
+		frame.nTop = Local<int>(pEbp, Addresses().nTop);
+		frame.nRowHeight = Local<int>(pEbp, Addresses().nRowHeight);
+		frame.nRowCount = Local<int>(pEbp, Addresses().nRowCount);
 		frame.nBeforeCenter = nCount / 2 * nTile;
 		frame.nMiddle = (nCount - 1) * nTile + nHead + (std::min)(frame.ne.nX, 0);
 		frame.bActive = true;
-		Local<int>(pEbp, kMiddle) = frame.nMiddle;
+		Local<int>(pEbp, Addresses().nMiddle) = frame.nMiddle;
 	}
 
 	void Copy(IWzCanvas* pCanvas, const Piece& piece, int x, int y) {
@@ -166,6 +177,17 @@ namespace {
 		}
 	}
 
+	__declspec(naked) void Size_Hook121() {
+		__asm {
+			push ebp
+			call SetSize
+			add esp, 4
+			mov ecx, [ebp - 0x6C]
+			imul ecx, [ebp - 0xB4]
+			ret
+		}
+	}
+
 	// HRESULT __stdcall IWzCanvas::Copy(IWzCanvas *this, int nLeft, int nTop, IWzCanvas *pSource, VARIANT vAlpha)
 	__declspec(naked) void TileCopy_Hook() {
 		__asm {
@@ -199,11 +221,11 @@ namespace {
 
 	// Nothing is changed unless all of the code is where it should be
 	bool CheckClient() {
-		const BYTE entry[] = { 0xB8, 0xE1, 0x9C, 0xAA, 0x00, 0xE8, 0x36, 0xEF, 0x5F, 0x00, 0x81, 0xEC, 0xDC, 0x00, 0x00, 0x00 };
-		if (memcmp((const void*)kBalloon, entry, sizeof(entry)) != 0 || memcmp((const void*)kSize, kSizeCode, sizeof(kSizeCode)) != 0) {
+		const ChatAddresses& a = Addresses();
+		if (memcmp((const void*)a.dwBalloon, a.entry, sizeof(a.entry)) != 0 || memcmp((const void*)a.dwSize, a.sizeCode, sizeof(a.sizeCode)) != 0) {
 			return false;
 		}
-		for (DWORD dwAddress : kTileCopies) {
+		for (DWORD dwAddress : a.dwTileCopies) {
 			if (memcmp((const void*)dwAddress, kCopyCode, sizeof(kCopyCode)) != 0) {
 				return false;
 			}
@@ -218,12 +240,14 @@ namespace ChatBalloon {
 			DEBUG(L"Unable to match the chat balloon function of the client");
 			return false;
 		}
+		const ChatAddresses& a = Addresses();
 		// The size last: without it no balloon is active and the tiles are copied as before
-		for (DWORD dwAddress : kTileCopies) {
+		for (DWORD dwAddress : a.dwTileCopies) {
 			if (!WriteCall(dwAddress, TileCopy_Hook, sizeof(kCopyCode))) {
 				return false;
 			}
 		}
-		return WriteCall(kSize, Size_Hook, sizeof(kSizeCode));
+		void* pSizeHook = ClientVersion::Get() == ClientVersion::Id::V121 ? (void*)Size_Hook121 : (void*)Size_Hook;
+		return WriteCall(a.dwSize, pSizeHook, sizeof(a.sizeCode));
 	}
 }

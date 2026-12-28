@@ -6,7 +6,24 @@ namespace Config {
 	extern std::string ServerAddr;
 	extern unsigned short LoginServerPort;
 	extern std::string WindowTitle;
-	// Double jump, melee swing, action lock and primary stat only are switched by the server, see ServerOptions
+	// Use flash jump by pressing the jump key again in the air
+	extern bool IsDoubleJump;
+	// Shoot at a monster next to the player instead of swinging the weapon
+	extern bool IsNoMeleeSwing;
+	// Change equipment, channel and so on right after an attack or a hit
+	extern bool IsNoActionLock;
+	// Give all points to the primary stat of the job in the automatic distribution
+	extern bool IsPrimaryStatOnly;
+	// Let a woman propose with an engagement ring box, and two women marry
+	extern bool IsSameSexMarriage;
+	// Spend skill points on a later job before earlier jobs are used up
+	extern bool IsNoSkillJobLimit;
+	// Wear the cash equipment of the other gender
+	extern bool IsNoCashGenderLimit;
+	// Cast buffs automatically when they run out
+	extern bool IsAutoSkill;
+	// Cast Spirit Claw (4121006) without throwing stars
+	extern bool IsSpiritClawNoConsume;
 	bool Load();
 
 	// Socket
@@ -19,63 +36,62 @@ namespace Config {
 	// To prevent WZ file unpacking, it's recommended to save MapleWZKey greater than 2000
 	const unsigned int MapleWZKey = 0;
 	// DamageSkin
-	// Your own damage skin on a server that doesn't send one, TMS113 only. Needs Effect2.wz, 0 keeps the original look
+	// Your own damage skin on a server that doesn't send one. Needs Effect2.wz, 0 keeps the original look
 	const int DamageSkinID = 0;
 	// DamageCap
-	// Max damage on a server that doesn't announce its own, TMS113 only. Up to 2147483647, 0 keeps the original value
-	const double MaxDamage = 0;
+	// Max damage on a server that doesn't announce its own. Up to 2147483647, 0 keeps the original value
+	const double MaxDamage = 2100000000;
 	// AttackLimit
 	// Count a total attack or defense of more than 1999, weapon or magic, of the player and of monsters, accuracy and avoidability
-	// of the player above 999, and hits of monsters above 199,999, TMS113 only. Limits the chance to avoid a magic attack to 80%, thieves 95%
+	// of the player above 999, and hits of monsters above 199,999. Limits the chance to avoid a magic attack to 80%, thieves 95%
 	const bool IsNoAttackLimit = true;
 	// MaxHp
-	// HP and MP up to 999,999 instead of 30,000 on a server that sends it, TMS113 only
+	// HP and MP up to 999,999 instead of 30,000 on a server that sends it (the server must append the same tail)
 	const bool IsMoreHp = true;
 	// MaxLevel
-	// Levels up to 999 instead of 255 on a server that sends them, TMS113 only
+	// Levels up to 999 instead of 255 on a server that sends them
 	const bool IsHighLevel = true;
+	// BuffTime
+	// Show the last 60 seconds of a buff on its icon
+	const bool IsShowBuffTime = true;
 	// Wnd
 	const bool IsMultipleClient = true;
 	// Logo
-	// Skip the opening logo, TMS113 only
+	// Skip the opening logo
 	const bool IsSkipLogo = true;
 	// LoginUI
-	// Remove find account, find password, soft keyboard, join and official website, TMS113 only
+	// Remove find account, find password, soft keyboard, join and official website
 	const bool IsRemoveLoginButtons = true;
 	// Resolution
-	// Add a resolution combo box to the system option window, TMS113 only. Needs UI2.wz
+	// Add a resolution combo box to the system option window, TMS113 and TMS121. Needs UI2.wz
 	const bool IsChangeResolution = true;
-	// UiScale
-	// Double the size of all windows at 2K and 4K, TMS113 only. If false, only the status bar and what belongs to it is larger
-	const bool IsScaleWindows = true;
 	// SkillEffect
-	// Add the opacity of skill effects to the system option window, TMS113 only. Needs IsChangeResolution
+	// Add the opacity of skill effects to the system option window, TMS113 and TMS121. Needs IsChangeResolution
 	const bool IsChangeSkillEffect = true;
 	// DamageNumber
-	// Add the visibility of damage numbers to the system option window, TMS113 only. Needs IsChangeResolution
+	// Add the visibility of damage numbers to the system option window. Needs IsChangeResolution
 	const bool IsChangeDamageNumber = true;
-	// BuffTime
-	// Show the last 60 seconds of a buff on its icon, TMS113 only
-	const bool IsShowBuffTime = true;
 	// PointAllocation
-	// Add ability and skill points as fast as the player clicks, TMS113 only
+	// Add ability and skill points as fast as the player clicks
 	const bool IsFastPointAllocation = true;
 	// StatWindow
-	// Write the numbers in the detail window of the stat window with Chinese units, TMS113 only
+	// Write the numbers in the detail window of the stat window with Chinese units
 	const bool IsChineseStatDetail = true;
-	// Use a wider background for the detail window of the stat window, TMS113 only. Needs UI2.wz
+	// Use a wider background for the detail window of the stat window. Needs UI2.wz
 	const bool IsWideStatDetail = true;
 	// NpcDialog
-	// The NPC dialog grows with its text up to this percentage of the screen height, TMS113 only. 0 keeps the original limit
+	// The NPC dialog grows with its text up to this percentage of the screen height. 0 keeps the original limit
 	const int NpcDialogHeight = 75;
-	// Pixels that one notch of the mouse wheel scrolls in the NPC dialog, a multiple of 8, TMS113 only. 0 keeps the original 8
+	// Pixels that one notch of the mouse wheel scrolls in the NPC dialog, a multiple of 8. 0 keeps the original 8
 	const int NpcDialogWheel = 64;
 	// MemorySaver
-	// Don't map Character2.wz and the following ones into memory, TMS113 only. Leaves more addresses for everything else
+	// Don't map Character2.wz and the following ones into memory. Leaves more addresses for everything else
 	const bool IsUnmapCharacter = true;
-	// Release resources that weren't used for 3 minutes, all unused ones when memory runs low, TMS113 only
+	// Release resources that weren't used for 3 minutes, all unused ones when memory runs low
 	const bool IsReleaseMemory = true;
-	// HighAddress
-	// Let the client use addresses above 2GB from the start, to find code that can't handle them. Debug build only
+	// HighAddress::FixConversions runs in every build. This switch only enables
+	// HighAddress::OccupyLow, the Debug-only test that occupies all addresses
+	// below 2GB so the client allocates above them from the start. Keep it off:
+	// passing the test proves little, turn it on again after address changes
 	const bool IsHighAddressTest = false;
 } 

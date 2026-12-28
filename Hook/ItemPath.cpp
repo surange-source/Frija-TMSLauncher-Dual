@@ -1,6 +1,7 @@
 #include "pch.h"
 #include "ItemPath.h"
 #include "ResMan.h"
+#include "Resources/ClientVersion.h"
 
 #include <unordered_map>
 
@@ -10,16 +11,28 @@ namespace {
 	const size_t kLongestPrefix = 6;
 	const size_t kShortestPrefix = 4;
 
-	// TMS113 ZXString<unsigned short> *ZXString<unsigned short>::Format(ZXString<unsigned short> *this, const wchar_t *sFormat, ...)
-	const DWORD kFormat = 0x0041715A;
-	static auto ZXString__Format = reinterpret_cast<void*(__cdecl*)(void* pString, const wchar_t* sFormat, ...)>(kFormat);
+	// ZXString<unsigned short>::Format(ZXString<unsigned short> *this, const wchar_t *sFormat, ...), set in Hook()
+	static void* (__cdecl* ZXString__Format)(void* pString, const wchar_t* sFormat, ...);
 
-	// In CItemInfo::GetItemInfo, Item/%s/%04d.img for Consume, Install and Etc. The id is in ebx
-	const DWORD kItemInfoCall = 0x0060ED32;
-	// The same in the other getter of item data, 0x60F56E. The id is at [ebp+8]
-	const DWORD kItemDataCall = 0x0060F79A;
+	// In CItemInfo::GetItemInfo, Item/%s/%04d.img for Consume, Install and Etc. The id is in ebx in both versions.
+	// The same in the other getter of item data. The id is at [ebp+8] there.
 	// In CUser::SetActivePortableChair, the paths of effect and effect2 with 0301.img or 0302.img written in them
-	const DWORD kChairCalls[] = { 0x009568BB, 0x009568ED, 0x00956A1A, 0x00956A4C };
+	struct ItemPathAddresses {
+		DWORD dwFormat;
+		DWORD dwItemInfoCall;
+		DWORD dwItemDataCall;
+		DWORD dwChairCalls[4];
+	};
+	const ItemPathAddresses kItemPath113 = {
+		0x0041715A, 0x0060ED32, 0x0060F79A, { 0x009568BB, 0x009568ED, 0x00956A1A, 0x00956A4C },
+	};
+	const ItemPathAddresses kItemPath121 = {
+		0x0041942F, 0x0068485D, 0x006852DE, { 0x00A9AF69, 0x00A9AFA7, 0x00A9AFF8, 0x00A9B02D },
+	};
+	// An unknown version uses the TMS113 addresses and fails every check below
+	const ItemPathAddresses& Addresses() {
+		return ClientVersion::Get() == ClientVersion::Id::V121 ? kItemPath121 : kItemPath113;
+	}
 
 	static std::unordered_map<std::wstring, bool> images; // Path of an image -> it exists
 	static std::unordered_map<int, std::wstring> found; // Item id -> its image
@@ -118,44 +131,60 @@ namespace {
 
 	// Nothing is changed unless all of the code is where it should be
 	bool CheckClient() {
-		const struct {
+		const bool bIs121 = ClientVersion::Get() == ClientVersion::Id::V121;
+		const ItemPathAddresses& a = Addresses();
+		struct CodeCheck {
 			DWORD dwAddress;
 			size_t nSize;
 			BYTE code[10];
-		} codes[] = {
-			// CItemInfo::GetItemInfo: mov ebx, [ebp+0Ch]; and before the call: push edi; push type; ...; push eax; lea eax, [ebp+0Ch]
+		};
+		// CItemInfo::GetItemInfo: mov ebx, [ebp+0Ch]; and before the call: push edi; push type; ...; push eax; lea eax, [ebp+0Ch]
+		// The other getter: mov eax, [ebp+8]; cdq before the call
+		// CUser::SetActivePortableChair, push id; push eax (the format) before each call
+		const CodeCheck codes113[] = {
 			{ 0x0060E931, 3, { 0x8B, 0x5D, 0x0C } },
 			{ 0x0060ED21, 8, { 0x57, 0xFF, 0x34, 0xB5, 0xFC, 0x30, 0xBF, 0x00 } },
-			// The other getter: mov eax, [ebp+8]; cdq before the call
 			{ 0x0060F77E, 4, { 0x8B, 0x45, 0x08, 0x99 } },
-			// CUser::SetActivePortableChair, push esi (the id); push eax (the format) before each call
 			{ 0x009568B1, 2, { 0x56, 0x50 } },
 			{ 0x009568E3, 2, { 0x56, 0x50 } },
 			{ 0x00956A10, 2, { 0x56, 0x50 } },
 			{ 0x00956A42, 2, { 0x56, 0x50 } },
 		};
-		for (const auto& code : codes) {
-			if (memcmp((const void*)code.dwAddress, code.code, code.nSize) != 0) {
+		const CodeCheck codes121[] = {
+			{ 0x0068445C, 3, { 0x8B, 0x5D, 0x0C } },
+			{ 0x0068484C, 8, { 0x57, 0xFF, 0x34, 0xB5, 0xD8, 0x68, 0xDA, 0x00 } },
+			{ 0x006852C2, 4, { 0x8B, 0x45, 0x08, 0x99 } },
+			{ 0x00A9AF5F, 2, { 0x57, 0x50 } },
+			{ 0x00A9AF9D, 2, { 0x57, 0x50 } },
+			{ 0x00A9AFEE, 2, { 0x57, 0x50 } },
+			{ 0x00A9B023, 2, { 0x57, 0x50 } },
+		};
+		const CodeCheck* codes = bIs121 ? codes121 : codes113;
+		const size_t nCodes = bIs121 ? _countof(codes121) : _countof(codes113);
+		for (size_t i = 0; i < nCodes; i++) {
+			if (memcmp((const void*)codes[i].dwAddress, codes[i].code, codes[i].nSize) != 0) {
 				return false;
 			}
 		}
-		for (DWORD dwCall : kChairCalls) {
-			if (!IsCallTo(dwCall, kFormat)) {
+		for (DWORD dwCall : a.dwChairCalls) {
+			if (!IsCallTo(dwCall, a.dwFormat)) {
 				return false;
 			}
 		}
-		return IsCallTo(kItemInfoCall, kFormat) && IsCallTo(kItemDataCall, kFormat);
+		return IsCallTo(a.dwItemInfoCall, a.dwFormat) && IsCallTo(a.dwItemDataCall, a.dwFormat);
 	}
 }
 
 namespace ItemPath {
 	bool Hook() {
+		const ItemPathAddresses& a = Addresses();
+		ZXString__Format = reinterpret_cast<decltype(ZXString__Format)>(a.dwFormat);
 		if (!CheckClient()) {
 			DEBUG(L"Unable to match the code that finds item images");
 			return false;
 		}
-		bool ok = WriteCall(kItemInfoCall, ItemInfo_Hook) && WriteCall(kItemDataCall, ItemData_Hook);
-		for (DWORD dwCall : kChairCalls) {
+		bool ok = WriteCall(a.dwItemInfoCall, ItemInfo_Hook) && WriteCall(a.dwItemDataCall, ItemData_Hook);
+		for (DWORD dwCall : a.dwChairCalls) {
 			ok = ok && WriteCall(dwCall, FormatChair);
 		}
 		return ok;

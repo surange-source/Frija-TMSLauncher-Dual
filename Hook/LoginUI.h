@@ -1,5 +1,5 @@
 #pragma once
 
 namespace LoginUI {
-	bool RemoveButtons(Rosemary& r); // Keep only the login, remember account and exit buttons
+	bool RemoveButtons(); // Keep only the login, remember account and exit buttons
 }

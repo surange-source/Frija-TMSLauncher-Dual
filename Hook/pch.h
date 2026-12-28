@@ -22,6 +22,7 @@
 #define IS_DEBUG_MODE false // The Debug x86 build sets it to true in Hook.vcxproj
 #endif
 
+#include "Diag.h"
 #include "MemorySDK.h"
 #pragma comment(lib, "MemorySDK.lib")
 

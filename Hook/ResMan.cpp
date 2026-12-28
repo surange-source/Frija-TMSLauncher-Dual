@@ -1,7 +1,7 @@
 #include "pch.h"
 #include "ResMan.h"
 
-#include "Resources/AOBList.h"
+#include "Resources/ClientVersion.h"
 
 namespace {
 
@@ -34,31 +34,29 @@ namespace {
 
 namespace ResMan {
 
-	bool Extend(Rosemary& r) {
-		// IWzResMan::GetObjectA
-		ULONG_PTR uGetObjectAddress;
-		for (size_t i = 0; i < AOB_Scan_IWzResMan__GetObjectA_Addrs.size(); i++) {
-			uGetObjectAddress = r.Scan(AOB_Scan_IWzResMan__GetObjectA_Addrs[i]);
-			if (uGetObjectAddress > 0) {
-				break;
-			}
-		}
-		if (uGetObjectAddress == 0) {
+	bool Extend() {
+		struct ResManAddresses {
+			DWORD dwGetObjectA;
+			BYTE getObjectACode[8];
+			DWORD dwGetItem;
+			BYTE getItemCode[8];
+		};
+		const ResManAddresses kResMan113 = {
+			0x00404A75, { 0xB8, 0x20, 0xED, 0xA9, 0x00, 0xE8, 0x9D, 0x5D },
+			0x0040481D, { 0xB8, 0x9C, 0xEC, 0xA9, 0x00, 0xE8, 0xF5, 0x5F },
+		};
+		const ResManAddresses kResMan121 = {
+			0x00403AE9, { 0xB8, 0x34, 0x24, 0xC2, 0x00, 0xE8, 0x09, 0x93 },
+			0x00403830, { 0xB8, 0x0C, 0x24, 0xC2, 0x00, 0xE8, 0xC2, 0x95 },
+		};
+		// An unknown version uses the TMS113 addresses and fails every check below
+		const ResManAddresses& a = ClientVersion::Get() == ClientVersion::Id::V121 ? kResMan121 : kResMan113;
+		if (memcmp((const void*)a.dwGetObjectA, a.getObjectACode, sizeof(a.getObjectACode)) != 0 ||
+			memcmp((const void*)a.dwGetItem, a.getItemCode, sizeof(a.getItemCode)) != 0) {
 			return false;
 		}
-		// IWzProperty::GetItem
-		ULONG_PTR uGetItemAddress;
-		for (size_t i = 0; i < AOB_Scan_IWzProperty__GetItem_Addrs.size(); i++) {
-			uGetItemAddress = r.Scan(AOB_Scan_IWzProperty__GetItem_Addrs[i]);
-			if (uGetItemAddress > 0) {
-				break;
-			}
-		}
-		if (uGetItemAddress == 0) {
-			return false;
-		}
-		SADDR(&_IWzResMan__GetObjectA, uGetObjectAddress); // TMS113(00404A75)
-		SADDR(&_IWzProperty__GetItem, uGetItemAddress); // TMS113(0040481D)
+		SADDR(&_IWzResMan__GetObjectA, (ULONG_PTR)a.dwGetObjectA);
+		SADDR(&_IWzProperty__GetItem, (ULONG_PTR)a.dwGetItem);
 		return true;
 	}
 
