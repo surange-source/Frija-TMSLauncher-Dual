@@ -8,6 +8,7 @@
 #include "Resources/ResolutionTable.h"
 
 #include <windowsx.h>
+#include <intrin.h>
 
 namespace {
 	struct ScreenSize {
@@ -108,6 +109,15 @@ namespace {
 	static bool bLoaded = false;
 	static bool bPending = false;
 	static int nScale = 1; // In use
+
+	// LeftAlignedUI: the status bar, FadeYesNo dialogs, the bar menus, screen messages and
+	// the HP/MP flash use the 800x600 X coordinates instead of the centered ones
+	static bool bLeftAlignedUI = false;
+	static int nLeftOffset = 0; // Applied X offset, (UI width - 800) / 2
+
+	int GetLeftAlignedOffset() {
+		return (pCurrent->width / nScale - kScreenSizes[0].width) / 2;
+	}
 
 	ScreenSize GetUiSize(const ScreenSize& size, int scale) {
 		return { size.name, size.width / scale, size.height / scale, 1 };
@@ -328,6 +338,10 @@ namespace {
 		const size_t kGetRelXIndex = 0x68 / sizeof(void*);
 		const size_t kGetRelYIndex = 0x70 / sizeof(void*);
 		const size_t kRelMoveIndex = 0x90 / sizeof(void*);
+		const size_t kGetOverlayIndex = 0xF8 / sizeof(void*); // IWzGr2DLayer
+		const size_t kGetXIndex = 0x20 / sizeof(void*); // IWzShape2D::get_x, absolute X
+		const size_t kGetYIndex = 0x28 / sizeof(void*); // IWzShape2D::get_y, absolute Y
+		const size_t kGetZIndex = 0xB0 / sizeof(void*); // IWzGr2DLayer::get_z
 
 		template <typename T>
 		T Method(void* pVector, size_t index) {
@@ -385,8 +399,8 @@ namespace {
 	void ResetBarOrigin() {
 		if (pBarOrigin != nullptr) {
 			const ScreenSize ui = GetUiSize(*pCurrent, nScale);
-			Vector::RelMove(pBarOrigin, (ui.width - kScreenSizes[0].width - pCurrent->width) / 2,
-				ui.height - kScreenSizes[0].height - pCurrent->height / 2);
+			const int nX = bLeftAlignedUI ? -pCurrent->width / 2 : (ui.width - kScreenSizes[0].width - pCurrent->width) / 2;
+			Vector::RelMove(pBarOrigin, nX, ui.height - kScreenSizes[0].height - pCurrent->height / 2);
 		}
 	}
 
@@ -441,6 +455,12 @@ namespace {
 	}
 	void** __fastcall GetWeatherOrigin(void* ecx, void* edx, void** ppResult) {
 		return pScreenOrigin != nullptr ? GetOrigin(pScreenOrigin, ppResult) : CWndMan__GetOrgWindow(ecx, ppResult);
+	}
+	// The HP/MP flash spawners ask for the org window here; give them the bar origin instead (see InitLeftAlignedUI)
+	void** __fastcall GetBarOrigin(void* ecx, void* edx, void** ppResult) {
+		const bool bUseBar = bLeftAlignedUI && pBarOrigin != nullptr;
+		DEBUG(L"LeftAlignedUI GetBarOrigin caller=" + Int2String((ULONG_PTR)_ReturnAddress()) + L" useBar=" + std::to_wstring((int)bUseBar));
+		return bUseBar ? GetOrigin(pBarOrigin, ppResult) : CWndMan__GetOrgWindow(ecx, ppResult);
 	}
 
 	bool RedirectCall(DWORD address, void* pOld, void* pNew) {
@@ -540,6 +560,254 @@ namespace {
 		}
 	}
 
+#pragma region LeftAlignedUI
+	// The two fixed X values that are patched while LeftAlignedUI is on. The original values are the
+	// 800x600 X coordinate of each element. The operand is the dword after the push opcode (0x68).
+	struct LeftAlignedSite {
+		DWORD address; // The immediate dword
+		DWORD original;
+		const wchar_t* name;
+	};
+	const LeftAlignedSite kLeftAlignedSites113[] = {
+		{ 0x008B1499, 504, L"CUIScreenMsg::LayoutScrMsg x" },
+		{ 0x008B17A5, 504, L"CUIScreenMsg::MoveUp x" },
+	};
+	const LeftAlignedSite kLeftAlignedSites121[] = {
+		{ 0x009D3E2A, 504, L"CUIScreenMsg::LayoutScrMsg x" },
+		{ 0x009D4136, 504, L"CUIScreenMsg::MoveUp x" },
+	};
+	const LeftAlignedSite* LeftAlignedSites(size_t& count) {
+		if (IsV121()) {
+			count = _countof(kLeftAlignedSites121);
+			return kLeftAlignedSites121;
+		}
+		count = _countof(kLeftAlignedSites113);
+		return kLeftAlignedSites113;
+	}
+
+	bool CheckLeftAlignedSites() {
+		size_t count = 0;
+		const LeftAlignedSite* sites = LeftAlignedSites(count);
+		for (size_t i = 0; i < count; i++) {
+			const LeftAlignedSite& site = sites[i];
+			if (*(const BYTE*)(site.address - 1) != 0x68 || *(const DWORD*)site.address != site.original) {
+				DEBUG(std::wstring(L"LeftAlignedUI: code mismatch at ") + site.name + L" addr=" + Int2String(site.address));
+				return false;
+			}
+		}
+		return true;
+	}
+
+	bool WriteLeftAlignedValue(DWORD address, DWORD value) {
+		DWORD dwProtect;
+		if (!VirtualProtect((void*)address, sizeof(value), PAGE_EXECUTE_READWRITE, &dwProtect)) {
+			return false;
+		}
+		*(DWORD*)address = value;
+		const bool ok = VirtualProtect((void*)address, sizeof(value), dwProtect, &dwProtect) != FALSE;
+		FlushInstructionCache(GetCurrentProcess(), (void*)address, sizeof(value));
+		return ok;
+	}
+
+	bool WriteLeftAlignedSites(int offset) {
+		size_t count = 0;
+		const LeftAlignedSite* sites = LeftAlignedSites(count);
+		for (size_t i = 0; i < count; i++) {
+			const LeftAlignedSite& site = sites[i];
+			const DWORD value = (DWORD)((int)site.original - offset);
+			if (!WriteLeftAlignedValue(site.address, value)) {
+				DEBUG(std::wstring(L"LeftAlignedUI: unable to write ") + site.name);
+				return false;
+			}
+		}
+		return true;
+	}
+
+	// The IGObj vtable of CUIFadeYesNo, CUIGameMenu and CUIShortCutMenu
+	bool IsLeftAlignedFadeWnd(void* pWnd) {
+		if (!bLeftAlignedUI || pWnd == nullptr) {
+			return false;
+		}
+		const DWORD vtable = *(const DWORD*)pWnd;
+		return vtable == Pick<DWORD>(0x00B180B8, 0x00CAD43C) ||
+			vtable == Pick<DWORD>(0x00B20230, 0x00CB6928) ||
+			vtable == Pick<DWORD>(0x00B202C8, 0x00CB69C4);
+	}
+
+	// void __thiscall CFadeWnd::SetOption(this, a0, a, a1, pt0, pt, pt1, t0, t, t1)
+	static void(__thiscall* _CFadeWnd__SetOption)(void* ecx, int a0, int a, int a1, POINT pt0, POINT pt, POINT pt1, int t0, int t, int t1) = nullptr;
+	void __fastcall CFadeWnd__SetOption_Hook(void* ecx, void* edx, int a0, int a, int a1, POINT pt0, POINT pt, POINT pt1, int t0, int t, int t1) {
+		if (IsLeftAlignedFadeWnd(ecx)) {
+			const int offset = GetLeftAlignedOffset();
+			pt0.x -= offset;
+			pt.x -= offset;
+			pt1.x -= offset;
+		}
+		_CFadeWnd__SetOption(ecx, a0, a, a1, pt0, pt, pt1, t0, t, t1);
+	}
+
+	// Move an existing CUIFadeYesNo / CUIGameMenu / CUIShortCutMenu to the new offset. CFadeWnd::Fade
+	// RelMoves the layer to m_pt on fade-in, so all three stored points have to change as well.
+	void AdjustLeftAlignedFadeWnds(int delta) {
+		if (!bLeftAlignedUI || delta == 0) {
+			return;
+		}
+		// CFadeWnd stores the three points at +0x8C/+0x94/+0x9C on TMS113, +0xA4/+0xAC/+0xB4 on TMS121
+		const size_t nPt0 = Pick<size_t>(0x8C, 0xA4);
+		const size_t nPt = Pick<size_t>(0x94, 0xAC);
+		const size_t nPt1 = Pick<size_t>(0x9C, 0xB4);
+		ForEachWindow([delta, nPt0, nPt, nPt1](void* pWnd) {
+			if (!IsLeftAlignedFadeWnd(pWnd)) {
+				return;
+			}
+			Field<int>(pWnd, nPt0) += delta; // m_pt0.x
+			Field<int>(pWnd, nPt) += delta; // m_pt.x
+			Field<int>(pWnd, nPt1) += delta; // m_pt1.x
+			void* pLayer = Field<void*>(pWnd, kWndLayerOffset);
+			int x = 0;
+			int y = 0;
+			if (pLayer != nullptr && Vector::GetRelPos(pLayer, x, y)) {
+				Vector::RelMove(pLayer, x + delta, y);
+			}
+			DEBUG(L"LeftAlignedUI fade wnd=" + Int2String((ULONG_PTR)pWnd) + L" delta=" + std::to_wstring(delta));
+		});
+	}
+
+	// The HP/MP flash spawners (TMS121 sub_A21055/sub_A212E9, TMS113 sub_8EF8F7/sub_8EFB93) load their layer
+	// with CAnimationDisplayer::LoadLayer on pOrgWindow, at (218,580)/(326,580), with the HP/MP gauge layer
+	// (+0x818/+0x81C on TMS113, +0x13C8/+0x13CC on TMS121) as overlay. Their
+	// GetOrgWindow calls are redirected to GetBarOrigin in InitLeftAlignedUI, so the layer is created directly
+	// on pBarOrigin (the same origin as the gauge layers) with its coordinates unchanged. Patching only the X
+	// immediates instead put them at the wrong place (behind/off the bar).
+	// The registration hook below only logs the flash layer (diagnosis: absolute position and z against the gauge).
+	static void(__thiscall* _CAnimationDisplayer__RegisterOneTimeAnimation)(void* ecx, void* pLayer, int nDuration) = nullptr;
+
+	void* GetOverlayLayer(void* pLayer) {
+		VARIANT vOverlay;
+		VariantInit(&vOverlay);
+		typedef HRESULT(__stdcall* Get_t)(void* pThis, VARIANT* pValue);
+		void* pOverlay = nullptr;
+		if (SUCCEEDED(Vector::Method<Get_t>(pLayer, Vector::kGetOverlayIndex)(pLayer, &vOverlay)) && vOverlay.vt == VT_UNKNOWN) {
+			pOverlay = vOverlay.punkVal;
+		}
+		VariantClear(&vOverlay);
+		return pOverlay;
+	}
+
+	bool GetAbsPos(void* pVector, int& x, int& y) {
+		typedef HRESULT(__stdcall* Get_t)(void* pThis, int* pValue);
+		return SUCCEEDED(Vector::Method<Get_t>(pVector, Vector::kGetXIndex)(pVector, &x)) &&
+			SUCCEEDED(Vector::Method<Get_t>(pVector, Vector::kGetYIndex)(pVector, &y));
+	}
+
+	int GetLayerZ(void* pLayer) {
+		typedef HRESULT(__stdcall* Get_t)(void* pThis, int* pValue);
+		int z = 0;
+		Vector::Method<Get_t>(pLayer, Vector::kGetZIndex)(pLayer, &z);
+		return z;
+	}
+
+	// By registration time the spawner's raw_Animate has moved the lt to (618,880) at 1600x900
+	// (the original (218,580)/(326,580) plus the centered offset), which puts the frame off-screen.
+	// Put it back on the bar origin pad before it is drawn.
+	void FixHpMpFlash(void* pLayer) {
+		if (pLayer == nullptr || gStatusBar == nullptr) {
+			return;
+		}
+		void* pOverlay = GetOverlayLayer(pLayer);
+		void* pHpGauge = Field<void*>(gStatusBar, Pick<size_t>(0x818, 0x13C8));
+		void* pMpGauge = Field<void*>(gStatusBar, Pick<size_t>(0x81C, 0x13CC));
+		const bool bHp = pOverlay == pHpGauge;
+		const bool bMp = pOverlay == pMpGauge;
+		if (!bHp && !bMp) {
+			return;
+		}
+		const int nX = bHp ? 218 : 326;
+		int x = 0;
+		int y = 0;
+		Vector::GetRelPos(pLayer, x, y);
+		Vector::RelMove(pLayer, nX, 580);
+		int ax = 0;
+		int ay = 0;
+		GetAbsPos(pLayer, ax, ay);
+		int gx = 0;
+		int gy = 0;
+		GetAbsPos(bHp ? pHpGauge : pMpGauge, gx, gy);
+		DEBUG(std::wstring(bHp ? L"LeftAlignedUI HpFlash register" : L"LeftAlignedUI MpFlash register") +
+			L" was=(" + std::to_wstring(x) + L"," + std::to_wstring(y) + L") abs=(" + std::to_wstring(ax) + L"," + std::to_wstring(ay) +
+			L") z=" + std::to_wstring(GetLayerZ(pLayer)) + L" gaugeAbs=(" + std::to_wstring(gx) + L"," + std::to_wstring(gy) +
+			L") gaugeZ=" + std::to_wstring(GetLayerZ(bHp ? pHpGauge : pMpGauge)));
+	}
+
+	void __fastcall CAnimationDisplayer__RegisterOneTimeAnimation_Hook(void* ecx, void* edx, void* pLayer, int nDuration) {
+		FixHpMpFlash(pLayer);
+		_CAnimationDisplayer__RegisterOneTimeAnimation(ecx, pLayer, nDuration);
+	}
+
+	// On TMS113 RegisterOneTimeAnimation takes only the layer (retn 4, no duration), so it needs
+	// its own hook with the matching stack layout.
+	static void(__thiscall* _CAnimationDisplayer__RegisterOneTimeAnimation113)(void* ecx, void* pLayer) = nullptr;
+	void __fastcall CAnimationDisplayer__RegisterOneTimeAnimation113_Hook(void* ecx, void* edx, void* pLayer) {
+		FixHpMpFlash(pLayer);
+		_CAnimationDisplayer__RegisterOneTimeAnimation113(ecx, pLayer);
+	}
+
+	bool InitLeftAlignedUI() {
+		bLeftAlignedUI = false;
+		nLeftOffset = 0;
+		if (!Config::IsLeftAlignedUI) {
+			DEBUG(L"LeftAlignedUI off (version=" + std::to_wstring((int)ClientVersion::Get()) + L" config=" + std::to_wstring((int)Config::IsLeftAlignedUI) + L")");
+			return true;
+		}
+		if (!CheckLeftAlignedSites()) {
+			DEBUG(L"LeftAlignedUI: code check failed");
+			return false;
+		}
+		const BYTE setOptionCode[] = { 0x55, 0x8B, 0xEC };
+		const DWORD dwSetOption = Pick<DWORD>(0x0052E770, 0x0056D212);
+		if (memcmp((const void*)dwSetOption, setOptionCode, sizeof(setOptionCode)) != 0) {
+			DEBUG(L"LeftAlignedUI: CFadeWnd::SetOption code mismatch");
+			return false;
+		}
+		SADDR(&_CFadeWnd__SetOption, dwSetOption);
+		if (!SHOOK(true, &_CFadeWnd__SetOption, CFadeWnd__SetOption_Hook)) {
+			DEBUG(L"LeftAlignedUI: CFadeWnd::SetOption hook failed");
+			return false;
+		}
+		if (!RedirectCall(Pick<DWORD>(0x008EF9F1, 0x00A2114F), CWndMan__GetOrgWindow, GetBarOrigin) ||
+			!RedirectCall(Pick<DWORD>(0x008EFC8D, 0x00A213E3), CWndMan__GetOrgWindow, GetBarOrigin)) {
+			DEBUG(L"LeftAlignedUI: HP/MP flash origin redirect failed");
+			return false;
+		}
+		DEBUG(L"LeftAlignedUI: HP/MP flash origin redirected to bar origin");
+		// Both versions start with mov eax, <singleton> in RegisterOneTimeAnimation
+		const BYTE registerCode113[] = { 0xB8, 0x94, 0x30, 0xAA, 0x00 };
+		const BYTE registerCode121[] = { 0xB8, 0xDC, 0x6C, 0xC2, 0x00 };
+		const BYTE* registerCode = IsV121() ? registerCode121 : registerCode113;
+		const DWORD dwRegister = Pick<DWORD>(0x004365D3, 0x0043C327);
+		if (memcmp((const void*)dwRegister, registerCode, sizeof(registerCode113)) != 0) {
+			DEBUG(L"LeftAlignedUI: CAnimationDisplayer::RegisterOneTimeAnimation code mismatch");
+			return false;
+		}
+		bool bRegisterHooked;
+		if (IsV121()) {
+			SADDR(&_CAnimationDisplayer__RegisterOneTimeAnimation, dwRegister);
+			bRegisterHooked = SHOOK(true, &_CAnimationDisplayer__RegisterOneTimeAnimation, CAnimationDisplayer__RegisterOneTimeAnimation_Hook);
+		}
+		else {
+			SADDR(&_CAnimationDisplayer__RegisterOneTimeAnimation113, dwRegister);
+			bRegisterHooked = SHOOK(true, &_CAnimationDisplayer__RegisterOneTimeAnimation113, CAnimationDisplayer__RegisterOneTimeAnimation113_Hook);
+		}
+		if (!bRegisterHooked) {
+			DEBUG(L"LeftAlignedUI: CAnimationDisplayer::RegisterOneTimeAnimation hook failed");
+			return false;
+		}
+		bLeftAlignedUI = true;
+		DEBUG(L"LeftAlignedUI on");
+		return true;
+	}
+#pragma endregion
+
 	// A vector calculates its position once per frame and doesn't notice that its origin has moved. Moving
 	// a window to where it is makes it calculate again, or the client reads and saves a wrong position
 	void RefreshWindows() {
@@ -611,8 +879,10 @@ namespace {
 		int x = oldX;
 		int y = oldY;
 		if (pWnd == gGameMenu || pWnd == gShortCutMenu) {
-			// They open above the buttons of the status bar
-			x += (to.width - from.width) / 2;
+			// They open above the buttons of the status bar. LeftAlignedUI already moved their X in SetScreenSize
+			if (!bLeftAlignedUI) {
+				x += (to.width - from.width) / 2;
+			}
 			y += to.height - from.height;
 		}
 		else {
@@ -625,7 +895,10 @@ namespace {
 			else if (right <= kEdge && oldX > kEdge) {
 				x = to.width - w - right;
 			}
-			x = Clamp(x, 0, to.width - w);
+			// LeftAlignedUI stores 800x600 X coordinates, which can be negative relative to pOrgWindow at larger sizes
+			if (!(bLeftAlignedUI && IsLeftAlignedFadeWnd(pWnd))) {
+				x = Clamp(x, 0, to.width - w);
+			}
 			y = Clamp(y, 0, to.height - h);
 		}
 		if (x != oldX || y != oldY) {
@@ -866,7 +1139,19 @@ namespace {
 		DEBUG(L"SetScreenSize: origins reset");
 		ResetBarOrigin();
 		DEBUG(L"SetScreenSize: bar origin reset");
+		if (bLeftAlignedUI) {
+			const int nNewOffset = GetLeftAlignedOffset();
+			if (!WriteLeftAlignedSites(nNewOffset)) {
+				DEBUG(L"SetScreenSize: LeftAlignedUI write failed");
+			}
+			AdjustLeftAlignedFadeWnds(nLeftOffset - nNewOffset);
+			nLeftOffset = nNewOffset;
+			DEBUG(L"SetScreenSize: LeftAlignedUI offset=" + std::to_wstring(nLeftOffset));
+		}
 		QuickSlot::AdjustPosition(gStatusBar);
+		if (bLeftAlignedUI && gScreenMsg != nullptr) {
+			CUIScreenMsg__AdjustPosition(gScreenMsg);
+		}
 		RefreshWindows();
 		DEBUG(L"SetScreenSize: windows refreshed");
 		AdjustBuffs();
@@ -1024,6 +1309,9 @@ namespace Resolution {
 		else {
 			Hook(&_CConfig__GetUIWndPos, CConfig__GetUIWndPos_Hook, L"CConfig::GetUIWndPos");
 			Hook(&_CConfig__GetUIWndPosText, CConfig__GetUIWndPosText_Hook, L"CConfig::GetUIWndPosText");
+		}
+		if (!InitLeftAlignedUI()) {
+			DEBUG(L"Unable to enable LeftAlignedUI");
 		}
 		bHooked = bResult;
 		DEBUG(L"Resolution: hooked=" + std::to_wstring(bHooked));

@@ -88,13 +88,15 @@ namespace Config {
 	std::string WindowTitle = "Frija-v121";
 	bool IsDoubleJump = true;
 	bool IsNoMeleeSwing = true;
-	bool IsNoActionLock = false;
+	bool IsNoActionLock = true;
 	bool IsPrimaryStatOnly = true;
 	bool IsSameSexMarriage = true;
 	bool IsNoSkillJobLimit = true;
 	bool IsNoCashGenderLimit = true;
 	bool IsAutoSkill = true;
 	bool IsSpiritClawNoConsume = true;
+	bool IsLeftAlignedUI = true;
+	bool IsLongQuickSlot = true;
 
 	bool Load() {
 		std::string content;
@@ -179,6 +181,16 @@ namespace Config {
 			else if (_stricmp(key.c_str(), "SpiritClawNoConsume") == 0) {
 				if (!ParseBool(value, IsSpiritClawNoConsume)) {
 					DEBUG(L"Invalid SpiritClawNoConsume in Hook.ini");
+				}
+			}
+			else if (_stricmp(key.c_str(), "LeftAlignedUI") == 0) {
+				if (!ParseBool(value, IsLeftAlignedUI)) {
+					DEBUG(L"Invalid LeftAlignedUI in Hook.ini");
+				}
+			}
+			else if (_stricmp(key.c_str(), "LongQuickSlot") == 0) {
+				if (!ParseBool(value, IsLongQuickSlot)) {
+					DEBUG(L"Invalid LongQuickSlot in Hook.ini");
 				}
 			}
 		}

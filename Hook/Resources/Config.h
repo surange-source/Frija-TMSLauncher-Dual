@@ -24,6 +24,11 @@ namespace Config {
 	extern bool IsAutoSkill;
 	// Cast Spirit Claw (4121006) without throwing stars
 	extern bool IsSpiritClawNoConsume;
+	// Keep the status bar, FadeYesNo windows, FadeWnd menus, screen messages and the HP/MP flash
+	// on the 800x600 X coordinates
+	extern bool IsLeftAlignedUI;
+	// Expand the quick slots to 26 (13x2) with the wide art on wide screens
+	extern bool IsLongQuickSlot;
 	bool Load();
 
 	// Socket
